@@ -1,17 +1,20 @@
 #!/usr/bin/env python3
-"""Inject LXX504 (MT6877) DISP_MUTEX0 + DSI0_START flush directly into
-0003-sweet-framebuffer-serial-console.patch (with exact anchor & hunk updates).
+"""Inject 16K-page-aligned LXX504 (MT6877) DISP_MUTEX0 + DSI0_START flush
+directly into 0003-sweet-framebuffer-serial-console.patch.
 
-Unlike unified-diff patch files that dxb/build.sh can silently skip, this
-script fails loudly if any anchor is missing.
+XNU uses 16 KiB (0x4000) pages:
+  - DISP_MUTEX0 = 0x14001020 -> map 0x14000000 (0x4000), index 0x1020 / 4
+  - DSI0_START  = 0x14013000 -> map 0x14010000 (0x4000), index 0x3000 / 4
+  - fbcon_base  = 0x7c406000 -> map (reg[0] & ~0x3fff), add (reg[0] & 0x3fff)
 """
 import re
 import sys
 
 p = sys.argv[1] if len(sys.argv) > 1 else "dxb/patches/0003-sweet-framebuffer-serial-console.patch"
-s = open(p, "r").read()
+orig_s = open(p, "r").read()
+s = orig_s
 
-# 1. Add globals + fbcon_dsi_flush() right after fbcon_cols/rows/col/row
+# 1. Add globals + 16K-aligned fbcon_dsi_flush() right after fbcon_cols/rows/col/row
 a1 = "+static uint32_t fbcon_cols, fbcon_rows, fbcon_col, fbcon_row;\n"
 r1 = (
     "+static uint32_t fbcon_cols, fbcon_rows, fbcon_col, fbcon_row;\n"
@@ -26,11 +29,11 @@ r1 = (
     "+\t\treturn;\n"
     "+\t}\n"
     "+\t__asm__ volatile(\"dsb sy\" ::: \"memory\");\n"
-    "+\tfbcon_mutex_base[0x20 / 4] = 1u;\n"
-    "+\tuint32_t st = fbcon_dsi_base[0] & ~1u;\n"
-    "+\tfbcon_dsi_base[0] = st;\n"
+    "+\tfbcon_mutex_base[0x1020 / 4] = 1u;\n"
+    "+\tuint32_t st = fbcon_dsi_base[0x3000 / 4] & ~1u;\n"
+    "+\tfbcon_dsi_base[0x3000 / 4] = st;\n"
     "+\t__asm__ volatile(\"dsb sy\" ::: \"memory\");\n"
-    "+\tfbcon_dsi_base[0] = st | 1u;\n"
+    "+\tfbcon_dsi_base[0x3000 / 4] = st | 1u;\n"
     "+\t__asm__ volatile(\"dsb sy\" ::: \"memory\");\n"
     "+}\n"
 )
@@ -49,20 +52,22 @@ r3 = "+\tfor (uint32_t r = 0; r < fbcon_rows; r++) {\n+\t\tfbcon_clear_row(r);\n
 assert a3 in s, f"anchor 3 missing in {p}"
 s = s.replace(a3, r3, 1)
 
-# 4. Map DISP_MUTEX0 + DSI0_START inside fbcon_probe()
+# 4. 16K-aligned map of fbcon_base, DISP_MUTEX0 (0x14000000), and DSI0_START (0x14010000)
 a4 = "+\tfbcon_base = (volatile uint32_t *)ml_io_map_wcomb(reg[0], reg[1]);\n"
 r4 = (
-    "+\tfbcon_base = (volatile uint32_t *)ml_io_map_wcomb(reg[0], reg[1]);\n"
-    "+\tfbcon_mutex_base = (volatile uint32_t *)ml_io_map(0x14001000UL, 0x1000UL);\n"
-    "+\tfbcon_dsi_base = (volatile uint32_t *)ml_io_map(0x14013000UL, 0x1000UL);\n"
+    "+\t{\n"
+    "+\t\tuint64_t fb_pa = reg[0] & ~0x3fffULL;\n"
+    "+\t\tuint64_t fb_off = reg[0] & 0x3fffULL;\n"
+    "+\t\tuint64_t fb_va = ml_io_map_wcomb(fb_pa, reg[1] + fb_off);\n"
+    "+\t\tfbcon_base = fb_va ? (volatile uint32_t *)(fb_va + fb_off) : NULL;\n"
+    "+\t}\n"
+    "+\tfbcon_mutex_base = (volatile uint32_t *)ml_io_map(0x14000000UL, 0x4000UL);\n"
+    "+\tfbcon_dsi_base = (volatile uint32_t *)ml_io_map(0x14010000UL, 0x4000UL);\n"
 )
 assert a4 in s, f"anchor 4 missing in {p}"
 s = s.replace(a4, r4, 1)
 
-# Compute exact line delta added in hunk 1 automatically
-orig_lines = open(p, "r").read().count("\n")
-new_lines = s.count("\n")
-delta = new_lines - orig_lines
+delta = s.count("\n") - orig_s.count("\n")
 assert delta > 0
 
 def bump(m):
@@ -73,4 +78,4 @@ s, n = re.subn(r"@@ -(\d+),(\d+) \+(\d+),(\d+) @@", bump, s, count=1)
 assert n == 1, f"expected 1 hunk header in {p}, got {n}"
 
 open(p, "w").write(s)
-print(f"OK: injected fbcon_dsi_flush() into {p} (+{delta} lines)")
+print(f"OK: injected 16K-aligned fbcon_dsi_flush() + fbcon_base into {p} (+{delta} lines)")

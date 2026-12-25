@@ -61,12 +61,18 @@
 - **Verified `LXX504` boot header requirement:** `code0 = 0xfa405a4d` (`MZ`), `code1 = b _start`, `res5 = 0x40`, `ARMd` magic, stock `AVBf` at `0x27fffc0`.
 - **Verified `LXX504` display pipeline:** `fb_base = 0x7ba10000`, `1080×2400`, pitch `4352`, flush via `DISP_MUTEX0` (`0x14001020 = 1`) + `DSI0_START` (`0x14013000` rising edge `0 → 1`).
 
-## 5. HISTORIC VERIFIED MILESTONE — Inside Apple `xnu-8796.141.3` `entry_pa` (`2026-12-25 18:41 IST`)
-- **`out/boot_xnu_agni2_mag.img` (`sha256: 0f45cc7ee3daeafd61385f4f18be3592b0e9cd118655eb58c70b805be33fd60f`) PROVED 100% execution inside XNU's own `entry_pa` (`0x51589488`)!**
-  - Top half: **Royal Blue (`#1565C0`)** from `xnu_loader_main` (`layer 1` `0x7c406000`, pitch `4320`, `layer 0` cleared black, zero `Orange State`). ✅
-  - Bottom half: **Bright Magenta (`#FF00FF`)** painted **from inside XNU's own `entry_pa` (`0x51589488`) NOP sled**, then branched into XNU `_start (+0x1c64)`! ✅
-  - Note: earlier CI runs skipped `0010`'s `#if defined(SWEET)` block (`MOV64 0x14001020: []`, `sweet_early: 0`), while `0003` + `0370` (`sweet-fbcon`) **did** compile in (`string sweet-fbcon: 2`).
-- **Next Steps (Get to live white `kprintf` text on AMOLED):**
-  1. Pinpoint where XNU stops between `_start (+0x1c64)` and `fbcon_init()` (check `arm_init` / `arm_vm_init` / `LowExceptionVectorBase` vs `0010` unconditional `sweet_early`).
-  2. Fix `0370` / `sweet_early` so `DISP_MUTEX0` (`0x14001020`) + `DSI0_START` (`0x14013000`) flushes every line of live XNU text & panic log onto `rm692e5` `cmd` AMOLED.
-  3. Restore golden ColorOS 16 anytime via BROM (`tools/mtkclient` + `preloader_k6877v1_64.bin` + `boot_kernelsu_6.6.118.img`).
+## 5. HISTORIC VERIFIED MILESTONE — Apple `xnu-8796.141.3` MMU ENABLED on `LXX504` (`2026-12-25 18:47 IST`)
+- **`out/boot_xnu_agni2_mag.img`:** Bottom half **Bright Magenta (`#FF00FF`)** painted from inside XNU `entry_pa` (`0x51589488`). ✅
+- **`out/boot_xnu_agni2_test15_exc.img`:** No early EL1 exception before `LowExceptionVectorBase`. ✅
+- **`out/boot_xnu_agni2_test16_mmu.img` (`sha256: baf63375d9589a498ea2fac86ac00218d1e62cbe0c799f07d416ad065c12a764`):** **Top half Bright Cyan (`#00FFFF`), bottom dark** — XNU completed ALL of `start.s` and enabled its **16K-page ARM64 MMU (`TTBR0` + `TTBR1` + `SCTLR_EL1.M=1`)!** ✅
+- **`out/boot_xnu_agni2_test19_arm_init.img`:** **Top half Lime Green (`#00FF00`)** — entered **`_arm_init()`** (`0xfffffe0007c1b174`). ✅
+- **`out/boot_xnu_agni2_test20_serial_init.img`:** Royal Blue — did NOT reach `_serial_init()` (`0xfffffe0007bbfbfc`). ❌
+- **`out/boot_xnu_agni2_test21_arm_vm_init.img`:** **Top half Orange/Yellow (`#FF6D00`)** — entered **`_arm_vm_init()`** (`0xfffffe00075810f4`)! ✅
+- **`out/boot_xnu_agni2_test23_mid_vminit.img`:** **Top half Teal (`#00BCD4`)** — passed `0xfffffe0007581478` (`_early_random`, `_phystokv`, `_kvtophys`, `_bzero`). ✅
+- **`out/boot_xnu_agni2_test24_ttbr1.img`:** **Top half Magenta (`#FF00FF`)** — reached `_set_mmu_ttb_alternate` (`0xfffffe0007581ce0`). ✅
+- **`out/boot_xnu_agni2_test25_ttbr0.img`:** **Top half White (`#FFFFFF`)** — reached `_set_mmu_ttb` (`0xfffffe0007581cf8`). ✅
+- **`out/boot_xnu_agni2_test26_serial_psci.img`:** **AUTO-REBOOTED!** — reached `_serial_init()` (`0xfffffe0007bbfbfc`). ✅
+- **`out/boot_xnu_agni2_test28_fbcon_init_psci.img`:** **AUTO-REBOOTED!** — reached `_fbcon_init()` (`0xfffffe0007bbf8b8`). ✅
+- **`out/boot_xnu_agni2_test31_after_dsi.img`:** **AUTO-REBOOTED!** — ALL 3 `ml_io_map` calls succeeded and `fbcon_dsi_flush()` finished! ✅
+- **ROOT CAUSE FOUND (`16K` page alignment!):** `0x14001000`, `0x14013000`, and `0x7c406000` were not 16K-aligned (`0x4000`), so XNU's `ml_io_map` rounded them down!
+- **Fix committed:** `tools/inject_fbcon_dsi.py` now maps `0x14000000` (`[0x1020/4]`), `0x14010000` (`[0x3000/4]`), and `(reg[0] & ~0x3fff) + (reg[0] & 0x3fff)`. Ready for **live white-on-black `kprintf` text** after next `macos-15` CI build!
