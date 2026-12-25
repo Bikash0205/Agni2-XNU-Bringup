@@ -75,4 +75,7 @@
 - **`out/boot_xnu_agni2_test28_fbcon_init_psci.img`:** **AUTO-REBOOTED!** — reached `_fbcon_init()` (`0xfffffe0007bbf8b8`). ✅
 - **`out/boot_xnu_agni2_test31_after_dsi.img`:** **AUTO-REBOOTED!** — ALL 3 `ml_io_map` calls succeeded and `fbcon_dsi_flush()` finished! ✅
 - **ROOT CAUSE FOUND (`16K` page alignment!):** `0x14001000`, `0x14013000`, and `0x7c406000` were not 16K-aligned (`0x4000`), so XNU's `ml_io_map` rounded them down!
-- **Fix committed:** `tools/inject_fbcon_dsi.py` now maps `0x14000000` (`[0x1020/4]`), `0x14010000` (`[0x3000/4]`), and `(reg[0] & ~0x3fff) + (reg[0] & 0x3fff)`. Ready for **live white-on-black `kprintf` text** after next `macos-15` CI build!
+- **Fix committed & verified in `xnu-lxx504-kernel (7)` (`Test 32`):**
+  - `_fbcon_dsi_flush` (`0xfffffe0007bbf864`) now uses exact **16K-aligned** `0x14000000+0x1020` (`DISP_MUTEX0`) and `0x14010000+0x3000` (`DSI0_START`).
+  - **RESULT (`2026-12-25 20:04 IST` photo):** **Royal Blue 100% GONE!** Top ~38% is pure solid XNU jet-black (`0xFF000000`); bottom ~62% tore into static because `fbcon_newline()` pulsed `DSI0_START &= ~1` mid-scan with no DMA settle wait.
+- **Next:** Added DMA settle wait inside `fbcon_dsi_flush()` (`tools/inject_fbcon_dsi.py`) → rebuild on `macos-15` CI for crisp, tear-free **white-on-black Apple `xnu-8796.141.3` boot text!**
