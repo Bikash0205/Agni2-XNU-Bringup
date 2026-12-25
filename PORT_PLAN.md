@@ -62,6 +62,10 @@
 - **Verified `LXX504` display pipeline:** `fb_base = 0x7ba10000`, `1080×2400`, pitch `4352`, flush via `DISP_MUTEX0` (`0x14001020 = 1`) + `DSI0_START` (`0x14013000` rising edge `0 → 1`).
 
 ## 5. Next Steps (Inside XNU)
-1. **Test 7 result (`2026-12-25 16:37 IST`):** Screen showed **top cleared dark, bottom Royal Blue** — confirming XNU `fbcon_init()` ran and started clearing `0x7ba10000` to black right as `DSI0` froze mid-frame!
-2. **Prepared `patches/0370-lxx504-fbcon-dsi-flush.patch`:** Adds `DISP_MUTEX0` (`0x14001020`) + `DSI0_START` (`0x14013000`) frame flush to `fbcon_init()` and `fbcon_newline()` inside `pexpert/arm/pe_serial.c` (wired into `.github/workflows/xnu-lxx504.yml`). Push & re-run `macos-15` CI to get **live white-on-black XNU boot text on AMOLED!**
-3. **Verify `cpus=1` → `cpus=6` SMP bring-up**, then **iOS 16.7.16 rootfs** (`iPhone X` IPSW) and Goodix `gt9916@5d` I2C touch driver.
+1. **Test 8 & Test 9 photos (`2026-12-25 17:00–17:02 IST`):**
+   - Test 8 cleared `Orange State` mystery: `layer 0` = `0x7ba10000` (bg, pitch `4352`), `layer 1` = `0x7c406000` (fg, pitch `4320`, alpha-blended `Orange State`).
+   - Test 9 switched `sweet-fbcon` to `0x7c406000` (pitch `4320`) and cleared `layer 0` to black → **`Orange State` completely gone**, razor-sharp Amber → Black → Royal Blue!
+2. **Root cause why `sweet_early_mark` was invisible on Test 9:**
+   - `ruby-ios-bringup/ci/baseline-changes.patch` hardcodes **`0x7cdfc000` (`+ 0xdfc000`, pitch `4352`)** for early XNU debug output!
+   - `xnu-lxx504.yml` now retargets `0010`/`0012` to **`0x7c406000` (`+ 0x406000`, pitch `4320`)** — same `0x7c000000` 32 MiB L2 block!
+3. **Also note for Test 10:** Add a tiny `50ms` delay between `paint_color_strided` frames so `DSI0` DMA doesn't tear between Amber → Black → Royal Blue, then push & run CI `#3`!

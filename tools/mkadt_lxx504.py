@@ -30,11 +30,12 @@ UFS, UFS_SIZE = 0x11270000, 0x2300
 TIMEBASE = 13000000
 VTIMER_INTID = 27
 
-# Display defaults verified from live_fdt.dts & expdb.bin (LXX504):
+# Display defaults verified from live_fdt.dts, expdb.bin, and Test 8 photo:
 # Panel: rm692e5_fhdp_dsi_cmd_boe_lcm_drv (1080x2400 command-mode AMOLED)
-# Visible layer 0: 0x7ba10000, size 0x1df0000, pitch 4352 (layer 1: 0x7c406000, pitch 4320)
-FB_W, FB_H, FB_STRIDE = 1080, 2400, 4352
-FB_BASE_DEFAULT, FB_SIZE_DEFAULT = 0x7BA10000, 0x1DF0000
+# Layer 0 (bg): 0x7ba10000, pitch 4352
+# Layer 1 (fg, Orange State alpha-blended overlay): 0x7c406000, pitch 4320
+FB_W, FB_H, FB_STRIDE = 1080, 2400, 4320
+FB_BASE_DEFAULT, FB_SIZE_DEFAULT = 0x7C406000, 0x09E4000
 
 LXX504_ECID = 0x4C58583530340001  # 'LXX504' + 1 (synthetic)
 BOOT_MANIFEST_HASH = hashlib.sha384(b"lxx504 boot manifest").digest()

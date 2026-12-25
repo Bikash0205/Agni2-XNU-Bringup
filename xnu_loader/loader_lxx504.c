@@ -19,11 +19,13 @@ typedef unsigned long uintptr_t;
 #define FDT_MAGIC		0xd00dfeedU
 #define FDT_MAX			0x200000U
 
-/* MT6877 / LXX504 verified from live_fdt.dts & expdb.bin */
-#define FB_DEFAULT_BASE		0x7ba10000UL
+/* MT6877 / LXX504 verified from live_fdt.dts, expdb.bin, and Test 8 photo */
+#define FB_L0_BASE		0x7ba10000UL
+#define FB_L0_STRIDE		4352U
+#define FB_DEFAULT_BASE		0x7c406000UL
 #define FB_DEFAULT_W		1080U
 #define FB_DEFAULT_H		2400U
-#define FB_DEFAULT_STRIDE	4352U
+#define FB_DEFAULT_STRIDE	4320U
 #define DISP_MUTEX0_EN		0x14001020UL
 #define DSI0_START		0x14013000UL
 
@@ -128,15 +130,22 @@ static void dsi_cmd_trigger(void)
 	__asm__ volatile("dsb sy" ::: "memory");
 }
 
-static void paint_color(uint64_t base, uint64_t w, uint64_t h, uint32_t argb)
+static void paint_color_strided(uint64_t base, uint64_t w, uint64_t h, uint32_t stride, uint32_t argb)
 {
 	volatile uint8_t *row = (volatile uint8_t *)base;
 	for (uint64_t y = 0; y < h; y++) {
-		volatile uint32_t *px = (volatile uint32_t *)(row + y * FB_DEFAULT_STRIDE);
+		volatile uint32_t *px = (volatile uint32_t *)(row + y * stride);
 		for (uint64_t x = 0; x < w; x++)
 			px[x] = argb;
 	}
 	dsi_cmd_trigger();
+}
+
+static void paint_color(uint64_t base, uint64_t w, uint64_t h, uint32_t argb)
+{
+	/* Clear background layer 0 (0x7ba10000) to black so no stale pixels bleed through */
+	paint_color_strided(FB_L0_BASE, w, h, FB_L0_STRIDE, 0xff000000U);
+	paint_color_strided(base, w, h, FB_DEFAULT_STRIDE, argb);
 }
 
 /* find_fb_in_fdt retained only when dynamic discovery is needed */
