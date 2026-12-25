@@ -1,0 +1,140 @@
+name: xnu-lxx504-0360
+
+# Lava Agni 2 5G (LXX504, MT6877) — XNU 8796.141.3 build workflow.
+#
+# Uses macos-15 + Xcode 16.0 (xnu cannot be compiled natively on Linux).
+# Fetches the public ios-topaz baseline (ALLOW_PUBLIC_UPSTREAM=1) and applies
+# ruby-ios-bringup's pinned 0360 patchset — zero private secrets required.
+#
+# NOTE: Do NOT flash the resulting kernel directly until:
+#   1) live LK framebuffer base is confirmed via shim/fb_probe.c
+#   2) boot image is packed with tools/mkboot_v4_agni2.py (40 MiB v4)
+#   3) recovery slot / ColorOS 16 backup is verified.
+
+on:
+  workflow_dispatch:
+    inputs:
+      macos_version:
+        description: macOS release whose xnu to build (13.5 = xnu-8796, iOS 16 era)
+        default: "13.5"
+      runner:
+        description: hosted macOS image (macos-15 = arm64)
+        default: "macos-15"
+      xcode_version:
+        description: Xcode version on macos-15
+        default: "16.0"
+      kernel_config:
+        description: RELEASE / DEVELOPMENT / DEBUG
+        default: DEVELOPMENT
+      keep_going:
+        description: make -k (collect all compile errors in one run)
+        default: "true"
+
+concurrency:
+  group: xnu-lxx504-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  RUBY_REPO: https://github.com/lky005/ruby-ios-bringup.git
+  RUBY_TAG: v0.11.0
+  BASELINE_MANIFEST_SHA256: 829d759826607027bc4a1d9818b6dd4956a312a087217b6ce7e5ce31fa3ae910
+  BASELINE_FILES: "82"
+  PATCHSET_SHA256: bd125daff6521b92069340186c4837090be4154e0a363de4d7a40b36ebec560e
+  DXB_REPO: https://github.com/blacktop/darwin-xnu-build
+  DXB_SHA: 663906528d1cd5ea8fde7de6f16de73db9511549
+  MACOS_VERSION: ${{ inputs.macos_version || '13.5' }}
+  RUNNER_IMAGE: ${{ inputs.runner || 'macos-15' }}
+  XCODE_VERSION: ${{ inputs.xcode_version || '16.0' }}
+  KERNEL_CONFIG: ${{ inputs.kernel_config || 'DEVELOPMENT' }}
+  MACHINE_CONFIG: SWEET
+  CCACHE_DIR: ${{ github.workspace }}/.ccache
+  CCACHE_BASEDIR: ${{ github.workspace }}/.ccache-base
+  CCACHE_COMPILERCHECK: content
+  CCACHE_SLOPPINESS: time_macros,include_file_mtime,include_file_ctime,file_macro,pch_defines
+  CCACHE_MAXSIZE: 3G
+  CCACHE_WRAP: ${{ github.workspace }}/ccache-bin
+
+jobs:
+  build:
+    runs-on: ${{ inputs.runner || 'macos-15' }}
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Fetch ruby-ios-bringup reference
+        run: |
+          git clone --depth 1 --branch "$RUBY_TAG" "$RUBY_REPO" ruby-ref
+
+      - name: Prepare public upstream baseline + ruby 0360 patchset
+        env:
+          ALLOW_PUBLIC_UPSTREAM: "1"
+        run: |
+          sh ruby-ref/ci/prepare-baseline.sh base
+
+      - name: Fetch darwin-xnu-build and configure Cortex-A55 plain arm64
+        run: |
+          git init -q dxb
+          git -C dxb fetch -q --depth 1 "$DXB_REPO" "$DXB_SHA"
+          git -C dxb checkout -q FETCH_HEAD
+          cp base/xnu/patches/*.patch base/xnu/patches/*.sh dxb/patches/
+          # MT6877 (Dimensity 7050 / 1080): plain arm64, Cortex-A55 target
+          sed -i '' 's/ARCHS="x86_64 arm64e" VALID_ARCHS="x86_64 arm64e"/ARCHS="arm64" VALID_ARCHS="arm64" OTHER_CFLAGS="-mkernel -nostdinc -Wno-packed -mcpu=cortex-a55"/' dxb/build.sh
+          sed -i '' 's|export CC="$(xcrun -find clang)"|export CC="$CCACHE_WRAP/clang"|; s|export CXX="$(xcrun -find clang++)"|export CXX="$CCACHE_WRAP/clang++"|' dxb/build.sh
+
+      - name: Install dependencies and select Xcode
+        run: |
+          brew install jq gum bash cmake ninja ccache
+          printf '#!/bin/sh\nexit 0\n' | sudo tee /usr/local/bin/xcodes >/dev/null
+          sudo chmod +x /usr/local/bin/xcodes
+          XC="/Applications/Xcode_${XCODE_VERSION}.app"
+          [ -d "$XC" ] || XC="/Applications/Xcode_${XCODE_VERSION%%.*}.app"
+          [ -d "$XC" ] || { echo "Xcode ${XCODE_VERSION} not found"; exit 1; }
+          echo "DEVELOPER_DIR=$XC/Contents/Developer" >> "$GITHUB_ENV"
+          sudo xcode-select -s "$XC"
+          xcodebuild -version
+          mkdir -p "$CCACHE_WRAP"
+          for t in clang clang++; do
+            printf '#!/bin/sh\nexec ccache %s "$@"\n' "$(xcrun -find $t)" > "$CCACHE_WRAP/$t"
+            chmod +x "$CCACHE_WRAP/$t"
+          done
+
+      - name: Restore ccache
+        uses: actions/cache@v4
+        with:
+          path: ${{ github.workspace }}/.ccache
+          key: ccache-lxx504-${{ env.XCODE_VERSION }}-${{ env.KERNEL_CONFIG }}-${{ env.PATCHSET_SHA256 }}
+          restore-keys: |
+            ccache-lxx504-${{ env.XCODE_VERSION }}-${{ env.KERNEL_CONFIG }}-
+
+      - name: Build XNU kernel
+        working-directory: dxb
+        env:
+          MAKEFLAGS: ${{ inputs.keep_going == 'false' && '' || '-k' }}
+          GIT_CONFIG_COUNT: "1"
+          GIT_CONFIG_KEY_0: url.https://github.com/status-im/BearSSL.insteadOf
+          GIT_CONFIG_VALUE_0: https://www.bearssl.org/git/BearSSL
+        run: |
+          ccache -z
+          set -o pipefail
+          bash build.sh 2>&1 | tee /tmp/build-apply.log
+          ccache -s
+
+      - name: Collect kernel and hashes
+        if: always()
+        run: |
+          mkdir -p out
+          cp -R dxb/fakeroot/System/Library/Kernels/. out/ 2>/dev/null || true
+          (cd out && shasum -a 256 kernel.* > SHA256SUMS) || true
+          if [ -f out/kernel.development.sweet ]; then
+            python3 ruby-ref/ci/kernel_hash.py out/kernel.development.sweet | tee out/kernel-hashes.txt || true
+          fi
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: xnu-lxx504-kernel
+          path: out/
+          if-no-files-found: warn

@@ -1,0 +1,16 @@
+# External reference clone (fetched automatically by CI)
+ruby-ios-bringup/
+
+# Build outputs and large binary artifacts
+out/
+.selftest/
+*.img
+*.bin
+*.elf
+*.o
+*.dtb
+*.ipsw
+*.dmg
+*.tar.gz
+*.tgz
+*.zip
