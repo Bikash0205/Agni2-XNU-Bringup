@@ -80,6 +80,8 @@ jobs:
           git -C dxb fetch -q --depth 1 "$DXB_REPO" "$DXB_SHA"
           git -C dxb checkout -q FETCH_HEAD
           cp base/xnu/patches/*.patch base/xnu/patches/*.sh dxb/patches/
+          # LXX504 (MT6877) rm692e5 command-mode AMOLED panel flush inside XNU fbcon
+          cp patches/0370-lxx504-fbcon-dsi-flush.patch dxb/patches/
           # MT6877 (Dimensity 7050 / 1080): plain arm64, Cortex-A55 target
           sed -i '' 's/ARCHS="x86_64 arm64e" VALID_ARCHS="x86_64 arm64e"/ARCHS="arm64" VALID_ARCHS="arm64" OTHER_CFLAGS="-mkernel -nostdinc -Wno-packed -mcpu=cortex-a55"/' dxb/build.sh
           sed -i '' 's|export CC="$(xcrun -find clang)"|export CC="$CCACHE_WRAP/clang"|; s|export CXX="$(xcrun -find clang++)"|export CXX="$CCACHE_WRAP/clang++"|' dxb/build.sh

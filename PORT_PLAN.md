@@ -34,6 +34,34 @@
 1. ~~**Adapt `src/bringup/` boot packer** for Agni 2's `40 MiB` v4 `boot_a` (page `4096`) geometry~~ — **DONE (offline verified):** [`tools/mkboot_v4_agni2.py`](tools/mkboot_v4_agni2.py) (`inspect`, `inject`, `wrap`).
 2. ~~**Prepare GitHub Actions `macos-15` workflow** to build `xnu-8796.141.3` with `ruby-ios-bringup`'s `0360` patchset (`ALLOW_PUBLIC_UPSTREAM=1`, no private secrets)~~ — **READY:** [`.github/workflows/xnu-lxx504.yml`](.github/workflows/xnu-lxx504.yml) (push to a GitHub repo and trigger `workflow_dispatch`).
 3. ~~**Prepare early ARM64 FDT / framebuffer probe shim** (`x0 = 0x47c80000`, dynamic FDT parse + UART0 `0x11002000` telemetry, no hardcoded `ruby` `FB_BASE`)~~ — **READY:** [`shim/fb_probe.c`](shim/fb_probe.c), [`shim/fb_probe.S`](shim/fb_probe.S), [`shim/fb_probe.ld`](shim/fb_probe.ld).
-4. ~~**Compile `fb_probe` & pack with `mkboot_v4_agni2.py`**~~ — **DONE (offline verified):** [`shim/build.sh`](shim/build.sh) compiled with `clang 21.1.8` + `ld.lld` (`aarch64-none-elf`, `cortex-a55`) → `out/fb_probe.bin` (`10,244` B) → `out/boot_fb_probe_lxx504.img` (`40.00 MiB`, v4, `hdr_sz=1584`, `page=4096`, gzip `2,842` B, `ARMd` header). **Not flashed.**
-5. **Adapt Goodix `gt9916@5d` driver** from SPI3 to **I2C (`0x5d`, 400 kHz)** once kernel boots past LK.
-6. **User-supplied iOS 16.7.16 rootfs:** Build from your own iPhone X IPSW only when ready for first-boot testing.
+4. ~~**Compile `fb_probe` & pack with `mkboot_v4_agni2.py`**~~ — **DONE (offline verified):** [`shim/build.sh`](shim/build.sh) → `out/fb_probe.bin` (`10,244` B) → `out/boot_fb_probe_lxx504.img` (`40.00 MiB`, v4, `hdr_sz=1584`, `page=4096`). **Not flashed.**
+5. ~~**Build `xnu-8796.141.3` on `macos-15` CI & assemble `boot_xnu_agni2.img`**~~ — **DONE (offline verified):**
+   - Compiled kernel: `ruby-ios-bringup/xnu-lxx504-kernel/kernel.development.sweet` (`18,769,120` B, `exec_data_sha256: 6259f929386958904868d3e1a0cb35785225091170848c228c43e461a307f178`).
+   - `LXX504` ADT: [`tools/mkadt_lxx504.py`](tools/mkadt_lxx504.py) → `out/lxx504.adt` (`8,360` B, DTB-verified `MT6877` `GICD`/`GICR`/`13 MHz` timer/`UFS`/6× A55).
+   - `SWEETXNU` payload: `out/payload_lxx504.bin` (`18,172,288` B, 10 Mach-O segments, `entry=0xfffffe0007589488`).
+   - Pure `MT6877` loader shim: [`xnu_loader/`](xnu_loader/) (`_end=0x5000`, `SWEETXNU` verified at `0x5000`, on-screen stage colors: amber = shim entered, teal = jumping into XNU, red/orange = payload error).
+   - Final offline v4 boot image: **`out/boot_xnu_agni2.img`** (`40.00 MiB`, `kernel_size=6204531`, `ARMd` header). **Not flashed yet.**
+## 3. First & Second Hardware Test Results + Live `expdb` / FDT Findings (`2026-12-25`)
+- **Dumped from live phone (`out/live/`, gitignored):** `live_fdt.dtb` (`289K`), `cmdline.txt` (`704 B`), `expdb.bin` (`40M`).
+- **Verified `LXX504` LK handoff & display geometry (from `expdb.bin` & `live_fdt.dts`):**
+  - `boot linux-64 via EL2, pc=0x40080000, x0=0x47c80000, x1=0x0, mode=0x3c5` (`EL1h`).
+  - `mblock_reserve-R[19]: 0x7ba10000, size 0x1df0000, name: framebuffer` (matches `ruby`!).
+  - **Layer 0 (primary):** `addr=0x7ba10000`, **pitch `4352`**, `1080×2400`.
+  - **Layer 1:** `addr=0x7c406000`, pitch `4320`, `1080×2400`.
+  - **Panel:** `rm692e5_fhdp_dsi_cmd_boe_lcm_drv` — **command-mode (`cmd`) AMOLED!**
+    - **Why Tests 1 & 2 appeared frozen on `Orange State`:** Even after our shim wrote directly to `0x7ba10000`, a **command-mode DSI panel holds its last frame inside internal GRAM** until a **DSI frame trigger (`DISP_MUTEX` / `DSI0`)** flushes the updated framebuffer!
+- **Key safety lesson verified:** On `LXX504`, `fastbootd` uses `boot_a`'s Linux kernel, and LK fastboot (`0e8d:201c`) returns `unknown command` for `flash`/`getvar`/`boot`. **Verified 100% recovery path:** BROM mode (`0e8d:0003`, Vol Up + Vol Down) + `tools/mtkclient` + stock `Lava Rom Port/base/preloader_k6877v1_64.bin` restores `boot_a` cleanly. Restore golden `boot_kernelsu_6.6.118.img` via `fastbootd` afterwards for KernelSU-Next root.
+- **Current device state:** Back online in **ColorOS 16** with golden `boot_kernelsu_6.6.118.img`.
+
+## 4. HISTORIC MILESTONE — JUMPED INTO `xnu-8796.141.3` ON `LXX504` (`2026-12-25 16:34 IST`)
+- **Test 6 (`out/boot_xnu_agni2_test6.img`, `sha256: 54ac9c528a1009590d1ca84623da19f6d4dfe634938528edcaa8a966781e5962`) REACHED `ROYAL BLUE` (`#1565C0`)!**
+  - Stage 1 (**Neon Green `#00E676`**): asm `_start` entered + `rm692e5` `DSI0` flushed! ✅
+  - Stage 2 (**Bright Amber `#FFB300`**): MMU/D-cache dropped, stack/BSS ready, C `xnu_loader_main` entered! ✅
+  - Stage 3 (**Royal Blue `#1565C0`**): `SWEETXNU @ 0x6000` validated, **all 10 XNU Mach-O segments copied to `0x140000000+`**, `lxx504.adt` placed behind `kernel_end`, `boot_args` populated, I-cache flushed, **jumped into Apple `xnu-8796.141.3` at `entry_pa = 0x141589488`!** ✅
+- **Verified `LXX504` boot header requirement:** `code0 = 0xfa405a4d` (`MZ`), `code1 = b _start`, `res5 = 0x40`, `ARMd` magic, stock `AVBf` at `0x27fffc0`.
+- **Verified `LXX504` display pipeline:** `fb_base = 0x7ba10000`, `1080×2400`, pitch `4352`, flush via `DISP_MUTEX0` (`0x14001020 = 1`) + `DSI0_START` (`0x14013000` rising edge `0 → 1`).
+
+## 5. Next Steps (Inside XNU)
+1. **Test 7 result (`2026-12-25 16:37 IST`):** Screen showed **top cleared dark, bottom Royal Blue** — confirming XNU `fbcon_init()` ran and started clearing `0x7ba10000` to black right as `DSI0` froze mid-frame!
+2. **Prepared `patches/0370-lxx504-fbcon-dsi-flush.patch`:** Adds `DISP_MUTEX0` (`0x14001020`) + `DSI0_START` (`0x14013000`) frame flush to `fbcon_init()` and `fbcon_newline()` inside `pexpert/arm/pe_serial.c` (wired into `.github/workflows/xnu-lxx504.yml`). Push & re-run `macos-15` CI to get **live white-on-black XNU boot text on AMOLED!**
+3. **Verify `cpus=1` → `cpus=6` SMP bring-up**, then **iOS 16.7.16 rootfs** (`iPhone X` IPSW) and Goodix `gt9916@5d` I2C touch driver.

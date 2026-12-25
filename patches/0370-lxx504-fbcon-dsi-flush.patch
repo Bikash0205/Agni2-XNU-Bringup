@@ -1,0 +1,55 @@
+diff --git a/pexpert/arm/pe_serial.c b/pexpert/arm/pe_serial.c
+--- a/pexpert/arm/pe_serial.c
++++ b/pexpert/arm/pe_serial.c
+@@ -721,6 +721,26 @@
+ static volatile uint32_t *fbcon_base;
+ static uint32_t fbcon_width, fbcon_height, fbcon_stride;
+ static uint32_t fbcon_cols, fbcon_rows, fbcon_col, fbcon_row;
++/* LXX504 (MT6877) rm692e5 command-mode AMOLED panel flush registers */
++static volatile uint32_t *fbcon_mutex_base;
++static volatile uint32_t *fbcon_dsi_base;
++
++static void
++fbcon_dsi_flush(void)
++{
++	if (!fbcon_mutex_base || !fbcon_dsi_base) {
++		return;
++	}
++	__asm__ volatile("dsb sy" ::: "memory");
++	/* DISP_MUTEX0_EN = 0x14001020 */
++	fbcon_mutex_base[0x20 / 4] = 1u;
++	/* DSI0_START = 0x14013000 rising edge (bit 0) */
++	uint32_t s = fbcon_dsi_base[0] & ~1u;
++	fbcon_dsi_base[0] = s;
++	__asm__ volatile("dsb sy" ::: "memory");
++	fbcon_dsi_base[0] = s | 1u;
++	__asm__ volatile("dsb sy" ::: "memory");
++}
+ 
+ static void
+ fbcon_clear_row(uint32_t row)
+@@ -738,6 +758,7 @@
+ 	fbcon_row = (fbcon_row + 1) % fbcon_rows;
+ 	fbcon_clear_row(fbcon_row);
+ 	fbcon_clear_row((fbcon_row + 1) % fbcon_rows);
++	fbcon_dsi_flush();
+ }
+ 
+ static void
+@@ -749,6 +770,7 @@
+ 	for (uint32_t r = 0; r < fbcon_rows; r++) {
+ 		fbcon_clear_row(r);
+ 	}
++	fbcon_dsi_flush();
+ }
+ 
+ static unsigned int
+@@ -837,6 +859,8 @@
+ 	sweet_early_mark(17, "fbcon config read; mapping");
+ 	fbcon_base = (volatile uint32_t *)ml_io_map_wcomb(reg[0], reg[1]);
+ 	sweet_early_mark(18, "fbcon mapping returned");
++	fbcon_mutex_base = (volatile uint32_t *)ml_io_map(0x14001000UL, 0x1000UL);
++	fbcon_dsi_base = (volatile uint32_t *)ml_io_map(0x14013000UL, 0x1000UL);
+ 	if (fbcon_base != NULL) {
+ 		register_serial_functions(&sweet_fbcon_serial_functions);
+ 	}

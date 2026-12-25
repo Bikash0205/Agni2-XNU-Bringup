@@ -1,5 +1,7 @@
-# External reference clone (fetched automatically by CI)
+# External reference clones (fetched automatically by CI/scripts)
 ruby-ios-bringup/
+ios-topaz-ref/
+tools/mtkclient/
 
 # Build outputs and large binary artifacts
 out/
