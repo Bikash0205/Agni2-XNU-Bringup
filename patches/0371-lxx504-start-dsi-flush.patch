@@ -1,0 +1,22 @@
+diff --git a/osfmk/arm64/start.s b/osfmk/arm64/start.s
+--- a/osfmk/arm64/start.s
++++ b/osfmk/arm64/start.s
+@@ -264,6 +264,19 @@
+ 	subs	x2, x2, #1
+ 	b.ne	Lsweet_mark_row
+ 	dsb		sy
++	/* LXX504 (MT6877) rm692e5 cmd-mode AMOLED flush: DISP_MUTEX0 + DSI0_START */
++	MOV64	x0, 0x14001020
++	mov		w1, #1
++	str		w1, [x0]
++	MOV64	x0, 0x14013000
++	ldr		w1, [x0]
++	bic		w1, w1, #1
++	str		w1, [x0]
++	dsb		sy
++	orr		w1, w1, #1
++	str		w1, [x0]
++	dsb		sy
+ #endif
+ 
+ 	// Set low reset vector before attempting any loads

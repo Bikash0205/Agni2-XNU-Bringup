@@ -17,10 +17,12 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "ios-topaz-ref", "tools"))
 import adt  # noqa: E402
 
-# Upper 4 GiB DDR bank: ZERO overlap with LK Image (0x40080000+), FDT (0x47c80000),
-# pstore (0x48090000), framebuffer (0x7ba10000), or modem/SCP/VPU mblocks (0x8a000000..0xfe000000)
-PHYS_BASE = 0x140000000
-MEM_SIZE = 0x100000000  # 4 GiB clean contiguous RAM
+# Clean 608 MiB below-4GB DDR window for bootstrap bring-up:
+# Satisfies 0010's L1[0] V=P splash framebuffer assumption while avoiding
+# LK Image (0x40080000..0x411e0000), FDT (0x47c80000), pstore (0x48090000),
+# SPM (0x77ff0000), framebuffer (0x7ba10000), and modem/SCP (0x8a000000+).
+PHYS_BASE = 0x50000000
+MEM_SIZE = 0x26000000  # 608 MiB clean contiguous RAM below 4 GiB
 SOC_BASE = 0x01000000
 
 # Verified from dtb/lxx504_dtb_0.dts

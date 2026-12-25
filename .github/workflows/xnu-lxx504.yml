@@ -84,8 +84,9 @@ jobs:
           sed -i '' 's/0x7cdfc000/0x7c406000/g; s/+ 0xdfc000/+ 0x406000/g; s/4352u/4320u/g; s/#4352/#4320/g' \
             dxb/patches/0010-sweet-early-framebuffer-debug.patch \
             dxb/patches/0012-sweet-keep-debug-console-after-ttbr0.patch
-          # LXX504 (MT6877) rm692e5 command-mode AMOLED panel flush inside XNU fbcon
+          # LXX504 (MT6877) rm692e5 command-mode AMOLED panel flush inside XNU fbcon + start.s Stage 0
           cp patches/0370-lxx504-fbcon-dsi-flush.patch dxb/patches/
+          cp patches/0371-lxx504-start-dsi-flush.patch dxb/patches/
           # MT6877 (Dimensity 7050 / 1080): plain arm64, Cortex-A55 target
           sed -i '' 's/ARCHS="x86_64 arm64e" VALID_ARCHS="x86_64 arm64e"/ARCHS="arm64" VALID_ARCHS="arm64" OTHER_CFLAGS="-mkernel -nostdinc -Wno-packed -mcpu=cortex-a55"/' dxb/build.sh
           sed -i '' 's|export CC="$(xcrun -find clang)"|export CC="$CCACHE_WRAP/clang"|; s|export CXX="$(xcrun -find clang++)"|export CXX="$CCACHE_WRAP/clang++"|' dxb/build.sh

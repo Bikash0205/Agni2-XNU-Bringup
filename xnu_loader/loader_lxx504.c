@@ -128,6 +128,9 @@ static void dsi_cmd_trigger(void)
 	__asm__ volatile("dsb sy" ::: "memory");
 	*dsi_start = s | 1U;
 	__asm__ volatile("dsb sy" ::: "memory");
+	/* Let DSI0 DMA finish scanning out before CPU overwrites the next stage */
+	for (volatile uint32_t i = 0; i < 0x100000U; i++)
+		;
 }
 
 static void paint_color_strided(uint64_t base, uint64_t w, uint64_t h, uint32_t stride, uint32_t argb)
