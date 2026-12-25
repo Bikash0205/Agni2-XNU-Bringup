@@ -61,11 +61,12 @@
 - **Verified `LXX504` boot header requirement:** `code0 = 0xfa405a4d` (`MZ`), `code1 = b _start`, `res5 = 0x40`, `ARMd` magic, stock `AVBf` at `0x27fffc0`.
 - **Verified `LXX504` display pipeline:** `fb_base = 0x7ba10000`, `1080×2400`, pitch `4352`, flush via `DISP_MUTEX0` (`0x14001020 = 1`) + `DSI0_START` (`0x14013000` rising edge `0 → 1`).
 
-## 5. Next Steps (Inside XNU)
-1. **Test 8 & Test 9 photos (`2026-12-25 17:00–17:02 IST`):**
-   - Test 8 cleared `Orange State` mystery: `layer 0` = `0x7ba10000` (bg, pitch `4352`), `layer 1` = `0x7c406000` (fg, pitch `4320`, alpha-blended `Orange State`).
-   - Test 9 switched `sweet-fbcon` to `0x7c406000` (pitch `4320`) and cleared `layer 0` to black → **`Orange State` completely gone**, razor-sharp Amber → Black → Royal Blue!
-2. **Root cause why `sweet_early_mark` was invisible on Test 9:**
-   - `ruby-ios-bringup/ci/baseline-changes.patch` hardcodes **`0x7cdfc000` (`+ 0xdfc000`, pitch `4352`)** for early XNU debug output!
-   - `xnu-lxx504.yml` now retargets `0010`/`0012` to **`0x7c406000` (`+ 0x406000`, pitch `4320`)** — same `0x7c000000` 32 MiB L2 block!
-3. **Also note for Test 10:** Add a tiny `50ms` delay between `paint_color_strided` frames so `DSI0` DMA doesn't tear between Amber → Black → Royal Blue, then push & run CI `#3`!
+## 5. HISTORIC VERIFIED MILESTONE — Inside Apple `xnu-8796.141.3` `entry_pa` (`2026-12-25 18:41 IST`)
+- **`out/boot_xnu_agni2_mag.img` (`sha256: 0f45cc7ee3daeafd61385f4f18be3592b0e9cd118655eb58c70b805be33fd60f`) PROVED 100% execution inside XNU's own `entry_pa` (`0x51589488`)!**
+  - Top half: **Royal Blue (`#1565C0`)** from `xnu_loader_main` (`layer 1` `0x7c406000`, pitch `4320`, `layer 0` cleared black, zero `Orange State`). ✅
+  - Bottom half: **Bright Magenta (`#FF00FF`)** painted **from inside XNU's own `entry_pa` (`0x51589488`) NOP sled**, then branched into XNU `_start (+0x1c64)`! ✅
+  - Note: earlier CI runs skipped `0010`'s `#if defined(SWEET)` block (`MOV64 0x14001020: []`, `sweet_early: 0`), while `0003` + `0370` (`sweet-fbcon`) **did** compile in (`string sweet-fbcon: 2`).
+- **Next Steps (Get to live white `kprintf` text on AMOLED):**
+  1. Pinpoint where XNU stops between `_start (+0x1c64)` and `fbcon_init()` (check `arm_init` / `arm_vm_init` / `LowExceptionVectorBase` vs `0010` unconditional `sweet_early`).
+  2. Fix `0370` / `sweet_early` so `DISP_MUTEX0` (`0x14001020`) + `DSI0_START` (`0x14013000`) flushes every line of live XNU text & panic log onto `rm692e5` `cmd` AMOLED.
+  3. Restore golden ColorOS 16 anytime via BROM (`tools/mtkclient` + `preloader_k6877v1_64.bin` + `boot_kernelsu_6.6.118.img`).
