@@ -84,8 +84,8 @@ jobs:
           sed -i '' 's/0x7cdfc000/0x7c406000/g; s/+ 0xdfc000/+ 0x406000/g; s/4352u/4320u/g; s/#4352/#4320/g' \
             dxb/patches/0010-sweet-early-framebuffer-debug.patch \
             dxb/patches/0012-sweet-keep-debug-console-after-ttbr0.patch
-          # LXX504 (MT6877) rm692e5 command-mode AMOLED panel flush inside XNU fbcon + start.s Stage 0
-          cp patches/0370-lxx504-fbcon-dsi-flush.patch dxb/patches/
+          # LXX504 (MT6877) rm692e5 command-mode AMOLED panel flush inside XNU fbcon (anchor-verified)
+          python3 tools/inject_fbcon_dsi.py dxb/patches/0003-sweet-framebuffer-serial-console.patch
           python3 tools/inject_stage0_dsi.py dxb/patches/0010-sweet-early-framebuffer-debug.patch
           # MT6877 (Dimensity 7050 / 1080): plain arm64, Cortex-A55 target
           sed -i '' 's/ARCHS="x86_64 arm64e" VALID_ARCHS="x86_64 arm64e"/ARCHS="arm64" VALID_ARCHS="arm64" OTHER_CFLAGS="-mkernel -nostdinc -Wno-packed -mcpu=cortex-a55"/' dxb/build.sh
@@ -136,6 +136,7 @@ jobs:
           cp -R dxb/fakeroot/System/Library/Kernels/. out/ 2>/dev/null || true
           (cd out && shasum -a 256 kernel.* > SHA256SUMS) || true
           if [ -f out/kernel.development.sweet ]; then
+            nm out/kernel.development.sweet | grep -E "fbcon_dsi_flush" || { echo "::error::fbcon_dsi_flush missing from built kernel!"; exit 1; }
             python3 ruby-ref/ci/kernel_hash.py out/kernel.development.sweet | tee out/kernel-hashes.txt || true
           fi
 
