@@ -86,7 +86,37 @@ jobs:
             dxb/patches/0012-sweet-keep-debug-console-after-ttbr0.patch
           # LXX504 (MT6877) rm692e5 command-mode AMOLED panel flush inside XNU fbcon + start.s Stage 0
           cp patches/0370-lxx504-fbcon-dsi-flush.patch dxb/patches/
-          cp patches/0371-lxx504-start-dsi-flush.patch dxb/patches/
+          python3 -c '
+p = "dxb/patches/0010-sweet-early-framebuffer-debug.patch"
+s = open(p).read()
+old = "+\\tsubs\\tx2, x2, #1\\n+\\tb.ne\\tLsweet_mark_row\\n+\\tdsb\\t\\tsy\\n+#endif"
+new = """+\\tsubs\\tx2, x2, #1
++\\tb.ne\\tLsweet_mark_row
++\\tdsb\\t\\tsy
++\\tMOV64\\tx0, 0x14001020
++\\tmov\\t\\tw1, #1
++\\tstr\\t\\tw1, [x0]
++\\tMOV64\\tx0, 0x14013000
++\\tldr\\t\\tw1, [x0]
++\\tbic\\t\\tw1, w1, #1
++\\tstr\\t\\tw1, [x0]
++\\tdsb\\t\\tsy
++\\torr\\t\\tw1, w1, #1
++\\tstr\\t\\tw1, [x0]
++\\tdsb\\t\\tsy
++#endif"""
+assert old in s, "Stage 0 anchor not found in 0010!"
+s = s.replace(old, new, 1)
+# Keep unified diff hunk count exact (+11 lines added in Stage 0 hunk)
+import re
+def bump(m):
+    a, b, c, d = map(int, m.groups())
+    return f"@@ -{a},{b} +{c},{d + 11} @@"
+s, n = re.subn(r"@@ -(\d+),(\d+) \+(\d+),(\d+) @@", bump, s, count=1)
+assert n == 1
+open(p, "w").write(s)
+print("OK: injected Stage 0 DSI0 flush into 0010")
+'
           # MT6877 (Dimensity 7050 / 1080): plain arm64, Cortex-A55 target
           sed -i '' 's/ARCHS="x86_64 arm64e" VALID_ARCHS="x86_64 arm64e"/ARCHS="arm64" VALID_ARCHS="arm64" OTHER_CFLAGS="-mkernel -nostdinc -Wno-packed -mcpu=cortex-a55"/' dxb/build.sh
           sed -i '' 's|export CC="$(xcrun -find clang)"|export CC="$CCACHE_WRAP/clang"|; s|export CXX="$(xcrun -find clang++)"|export CXX="$CCACHE_WRAP/clang++"|' dxb/build.sh
