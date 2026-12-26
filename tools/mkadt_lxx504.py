@@ -21,9 +21,22 @@ import adt  # noqa: E402
 # Satisfies 0010's L1[0] V=P splash framebuffer assumption while avoiding
 # LK Image (0x40080000..0x411e0000), FDT (0x47c80000), pstore (0x48090000),
 # SPM (0x77ff0000), framebuffer (0x7ba10000), and modem/SCP (0x8a000000+).
-PHYS_BASE = 0x50000000
-MEM_SIZE = 0x26000000  # 608 MiB clean contiguous RAM below 4 GiB
+PHYS_BASE = 0x140000000
+MEM_SIZE = 0x80000000  # 2.00 GiB (exact ruby-ios-bringup MT6877 value)
 SOC_BASE = 0x01000000
+D22AP_ADT = os.path.join(ROOT, "out", "d22ap.adt")
+
+
+def d22ap_product(path=D22AP_ADT):
+    """Real D22AP /product properties (excluding syscfg placeholders)."""
+    if not os.path.exists(path):
+        print(f"warning: {path} missing, no /product node", file=sys.stderr)
+        return None
+    root, _ = adt.parse(open(path, "rb").read())
+    for c in root.children:
+        if dict((k, v) for k, f, v in c.props).get("name") == b"product\0":
+            return [(k, v) for k, f, v in c.props if not f and k not in ("name", "AAPL,phandle")]
+    return None
 
 # Verified from dtb/lxx504_dtb_0.dts
 GICD, GICD_SIZE = 0x0C000000, 0x40000
@@ -185,6 +198,9 @@ def build(seed=None, native=True, fb_base=FB_BASE_DEFAULT, fb_size=FB_SIZE_DEFAU
         ],
     )
 
+    product_props = d22ap_product()
+    product = [node("product", [ph()] + product_props)] if product_props else []
+
     return node(
         "device-tree",
         [
@@ -205,7 +221,7 @@ def build(seed=None, native=True, fb_base=FB_BASE_DEFAULT, fb_size=FB_SIZE_DEFAU
             ("#address-cells", u32(2)),
             ("#size-cells", u32(2)),
         ],
-        [chosen, defaults, cpus, arm_io, fbcon, buttons, ufs],
+        [chosen, defaults, cpus, arm_io, fbcon, buttons] + product + [ufs],
     )
 
 
@@ -214,7 +230,7 @@ if __name__ == "__main__":
         raise SystemExit(f"usage: {sys.argv[0]} OUT.adt [--dump]")
     out = sys.argv[1]
     os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
-    root = build(native=True)
+    root = build(native=False)
     blob = adt.serialize(root)
     with open(out, "wb") as f:
         f.write(blob)

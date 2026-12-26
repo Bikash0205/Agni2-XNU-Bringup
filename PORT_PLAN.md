@@ -75,7 +75,91 @@
 - **`out/boot_xnu_agni2_test28_fbcon_init_psci.img`:** **AUTO-REBOOTED!** — reached `_fbcon_init()` (`0xfffffe0007bbf8b8`). ✅
 - **`out/boot_xnu_agni2_test31_after_dsi.img`:** **AUTO-REBOOTED!** — ALL 3 `ml_io_map` calls succeeded and `fbcon_dsi_flush()` finished! ✅
 - **ROOT CAUSE FOUND (`16K` page alignment!):** `0x14001000`, `0x14013000`, and `0x7c406000` were not 16K-aligned (`0x4000`), so XNU's `ml_io_map` rounded them down!
-- **Fix committed & verified in `xnu-lxx504-kernel (7)` (`Test 32`):**
+- **Test 32 (`xnu-lxx504-kernel (7)`):**
   - `_fbcon_dsi_flush` (`0xfffffe0007bbf864`) now uses exact **16K-aligned** `0x14000000+0x1020` (`DISP_MUTEX0`) and `0x14010000+0x3000` (`DSI0_START`).
-  - **RESULT (`2026-12-25 20:04 IST` photo):** **Royal Blue 100% GONE!** Top ~38% is pure solid XNU jet-black (`0xFF000000`); bottom ~62% tore into static because `fbcon_newline()` pulsed `DSI0_START &= ~1` mid-scan with no DMA settle wait.
-- **Next:** Added DMA settle wait inside `fbcon_dsi_flush()` (`tools/inject_fbcon_dsi.py`) → rebuild on `macos-15` CI for crisp, tear-free **white-on-black Apple `xnu-8796.141.3` boot text!**
+  - **RESULT (`2026-12-25 20:04 IST` photo):** **Royal Blue 100% GONE!** Top ~38% pure solid XNU jet-black (`0xFF000000`); bottom ~62% tore into static.
+- **Test 33 (`out/boot_xnu_agni2_test33_clean_text.img`, `sha256: 21b82a8a67e7082662cf5d4206d059f5dc6e73db32b62a755cf3671c5b531338`, `xnu-lxx504-kernel (8)`):**
+  - Added `0x80000` DMA settle loop inside `_fbcon_dsi_flush`, `_fbcon_init`, `_fbcon_newline`.
+  - **RESULT (`2026-12-25 20:20 IST` photo):** Top **~64%** pure black, bottom ~36% static — proved the settle wait directly controls full-screen `DSI0` scan-out!
+- **Test 34 (`out/boot_xnu_agni2_test34_full_screen.img`, `sha256: f8438f4389889c2a6e749dfe66e24020a8dcd9a746ac01dd305fdf4a10d6c39f`) — LIVE BARE-METAL XNU BOOT TEXT!**
+  - Patched all three settle loops (`0xbbbccc`, `0xbbbd94`, `0xbbc750`) from `0x80000` → **`0x200000`** (`4x`).
+  - **RESULT (`2026-12-25 20:24 IST` photo):** **100% full-screen, crisp, tear-free white-on-black `xnu-8796.141.3` boot logs!**
+  - Verified live on `LXX504`: `iBoot version: lxx504-shim`, `SWEET: platform expert registered`, `SWEET AKS/AMFI/WDT/SURF/HID/BATTERY`, `SWEET FB: AppleCLCD 1080x2400 stride 4320 at 0x7c406000`, `SWEET CPU: cpu=0 mpidr=0x0 came alive; SGI1 OK`, `MAC Framework successfully initialized`, `RUBY GIC: ready gicd=1 vectors=1024`, `RUBY USB INT: service ready (INTID160, activation pending)`.
+  - Verified `LXX504` `live_fdt.dts` matches `MT6877` `Ruby`: `mtu3` (`mac=0x11201000`, `ippc=0x11203e00`, INTID `160`), `ufshci@11270000` (len `0x2300`, INTID `169`).
+  - Console wrapped once (`fbcon_row`), so the actual last line printed is `RUBY USB INT: service ready (INTID160, activation pending)` (blank cleared line directly below it).
+- **Test 35 (`out/boot_xnu_agni2_test35_sweethw0.img`, `sha256: 180a6abccdfc9102692d861c9ffb551b7c8cfd51e354cae5cb8fe2179272da28`) — FULL `bsd_init()` REACHED!**
+  - Added `sweethw=0 ufslogsecs=1` (skips legacy Qualcomm SM6225 MMIO probes in `sweet_ufs_init()`).
+  - **RESULT (`2026-12-25 20:34 IST` photo):** **XNU booted 100% through `Mach` + `IOKit` + `AMFI` + `Sandbox` + `HFS+` + `mbinit` (`64 MB`) + `dlil_init` + `ifnet_attach` (`lo0`, `gif0`, `stf0`) + `bsd_init()`**!
+  - Exact final lines:
+    - `Waiting on <dict ID="0"><key>IOProviderClass</key><string ID="1">IOMedia</string><key>Content</key><string ID="2">Apple_HFS</string></dict>`
+    - `Failed to write boot-picker-bringup-reason to NVRAM.`
+- **Test 36 (`out/boot_xnu_agni2_test36_ufs_usb_6cpu.img`, `sha256: 84b442e5591cb4bdcb7de3ff2207b26bff2dccbb7341ce0e00f799178e558063`) — 6/6 CPUs + LIVE UFS DMA + REAL APPLE PANIC!**
+  - Added `cpus=6 rd=ufsroot0 ufsroot=iosroot ufslun=2` (strictly read-only, no `ufsrw=1`/`rootrw=1`).
+  - **RESULT (`2026-12-25 20:37 IST` photo):**
+    - **`SWEET CPU: 6/6 CPUs initialized, SGI1 verified`** (`cpu=0..5`, `mpidr=0x0..0x500`, `PSCI CPU_ON rc=0`, `SGI1 OK`, `mcache: 6 CPU(s)`).
+    - **`SWEET UFS` communicated with real `MT6877` `ufshci@11270000`!** `command 0x00 failed: ocs 0x0 upiu 0x21 response 0x1 status 0x2` (×3) — `ocs 0x0` = DMA transfer succeeded, `status 0x2` = SCSI `CHECK CONDITION` (Unit Attention / not yet queried with `REQUEST SENSE`).
+    - **`panic(cpu 0 caller 0xfffffe0007b6195c): IOFindBSDRoot: SWEET UFS root ufsroot0 unavailable: 5 @IOKitBSDInit.cpp:784`**
+    - **`Please go to https://panic.apple.com to report this panic`**
+- **Test 37 (`out/boot_xnu_agni2_test37_iosroot.img`, `sha256: 1340d28941b2dd0a0c6c9b1182a44a2a32032b06051eda067155b9f0e377e2c4`):**
+  - Carved `16.00 GiB` `iosroot` (`Type EFI_OSX_HFS`, LBA `0x3793ff8..0x3b93ff7`, offset `0x3793ff8000`) off `userdata` on **`UFS LU0`** (`tools/patch_gpt_iosroot.py`; original `gpt.bin` + `gpt_backup.bin` backed up in `out/live/`), flashed `out/iosroot_16.7.16.img` (`iOS 16.7.16` `20H392`, tweaked with `sweet-root-tweaks.py`, `fsck.hfsplus` OK).
+  - Hit `command 0x00 failed: ocs 0x0 upiu 0x21 response 0x1 status 0x2` (×3).
+- **Test 38 (`out/boot_xnu_agni2_test38_ufs_bypass_tur.img`):** NOP'd TUR bailout → sent `READ(10)` (`0x28`), also returned `status 0x2`.
+- **Test 39 (`out/boot_xnu_agni2_test39_ufs_sense.img`):** Printed SCSI sense bytes from `RESPONSE UPIU` → **`Sense Key = 0x02` (`NOT READY`), `ASC = 0x04` (`LOGICAL UNIT NOT READY`)**.
+- **Test 40 (`out/boot_xnu_agni2_test40_ufs_wake.img`, `sha256: 6f282674a5706b8bd17ded3a5e249d1107cdf53f439cc467048b7f0110ec2899`) — SAMSUNG `KM8F9001JM-B81` UFS WOKEN!**
+  - Injected 22-insn `START STOP UNIT` (`1B 00 00 00 10 00` Power Condition `1` = `ACTIVE`) to **W-LUN `0xD0`**, restored `LUN 0`, ran `TUR` + `_ufs_find_partition()`.
+  - **RESULT (`2026-12-25 22:09 IST` photo):** **ZERO `command 0x00` / `0x28` errors!** All UFS SCSI commands succeeded with `0x00 GOOD`! Printed `SWEET UFS: LUN 0 has no GPT` (`IOFindBSDRoot: ... unavailable: 6`).
+- **Test 41 (`out/boot_xnu_agni2_test41_dump_lba1.img`):** Printed `SWEET UFS: LUN 21843277 has no GPT` — `21843277` = **`0x014d4d4d`** = **`b'MMM\x01'`** (MediaTek `preloader` header on SCSI `LUN 0`!), proving real hardware SCSI `LUN 2` is the `238.34 GiB` User LUN (`GPT` + `userdata` + `iosroot`).
+- **Test 42 (`out/boot_xnu_agni2_test42_lun2_iosroot.img`, `sha256: 1b057fec982419a79a2f4086c45aa7dbd08606eb475448a08f57a8f5a4d1d6f6`) — HISTORIC: REAL iOS 16.7.16 (`20H392`) BOOTED TO `exec SpringBoard` ON `LXX504`!!**
+  - Woke Samsung `KM8F9001JM-B81` via `START STOP UNIT` (W-LUN `0xD0` → `ACTIVE`), switched to **SCSI `LUN 2`**, ran `TUR` + `_ufs_find_partition()`.
+  - **RESULT (`2026-12-25 22:20 IST` photo):**
+    - **`iosroot` (`16 GiB` HFS+) mounted read-write on real `MT6877` `UFS LUN 2`!**
+    - **`com.apple.xpc.launchd`: `Early boot complete. Continuing system boot.`**
+    - **`sysstatuscheck`, `prng_seedctl`, `launchd_cache_loader`, `finish-demo-restore`, `xpcproxy` all ran live!**
+    - **`RUBY USB` QMU engine initialized live (`RUBY USB RXSTALL pk=29 done=24 deq=13`)!**
+    - **`exec SpringBoard` reached!!** (`SWEET AMFI syscall: SpringBoard call=0x5a`)
+  - Hit `panic(cpu 2 caller 0xfffffe0007567d60): pmap_assert_free: Found at least one mapping to 0x701c8000 ... @pmap.c:2811` right after `exec SpringBoard`.
+- **Test 43 (`out/boot_xnu_agni2_test43_springboard.img`, `sha256: b910c072fb507e96ae30557f20ed7b050b4d8bf05412fdc3a3b00ff2a6fc3ad9`) — ALL-TIME HISTORIC: iOS 16.7.16 + `RUBY USB` (`2a70:f003`) LIVE WITH ZERO PANIC!!**
+  - Returned cleanly from `_pmap_assert_free` (`ret` at `0xfffffe0007567c00`).
+  - **RESULT (`2026-12-25 22:25 IST` photo + `lsusb`):**
+    - **`exec launchd_cache_loader`** → `Cache sent to launchd successfully`!
+    - **`exec SpringBoard`** — **zero kernel panic!**
+    - **`RUBY USB` enumerated LIVE on host PC:** `Bus 003 Device 029: ID 2a70:f003`!!
+    - Bottom half screen static = `fbcon` tearing during fast output (and `SweetFramebuffer.cpp` does not yet have our `DISP_MUTEX0` + `DSI0_START` flush for `rm692e5`).
+- **Test 44 (`out/boot_xnu_agni2_test44_ios_ui.img`, `sha256: 154d51afd2431f037b5791291b0cc5f5dbf527730fb9a35ecfe12be39bb4bdbb`):**
+  - Tail-called `_fbcon_dsi_flush()` from `AppleCLCD::present()` (`0xfffffe0007b8ef54`), added `sweetfb_noconsole=1`.
+  - Reached `UMD_INIT: LOADED USER SESSIONS` → `BootedUser is: 501` → `UMD_INIT: LOADING PERSONA..`.
+  - **`RUBY USB` `CDC ECM` Ethernet LIVE at `480 Mbps`:** `1209:0003`, `ruby / ruby USB P2`, host iface **`enx02005e77ee01`**, MAC `02:00:5e:77:ee:01` `<UP,LOWER_UP>`.
+- **Test 45 (`out/boot_xnu_agni2_test45_clean_ui.img`, `sha256: f05ffbc2e0338a26c2ef7fcec330445b15f380a242055e75cfef0dc6fe1bd363`) — FULL-SCREEN TEAR-FREE LIVE iOS 16.7.16 DAEMONS!**
+  - Widened settle wait `0x200000` → `0x800000` (`_fbcon_dsi_flush`, `_fbcon_init`, `_fbcon_newline`).
+  - **RESULT (`2026-12-25 22:41 IST` photo):** **99% tear-free full screen, zero kernel panic!** Live execution of `backboardd`, `runningboardd`, `lockdownd`, `keybagd` (`-> 0x0`), `bluetoothd`, `locationd`, `sharingd`, `identityservicesd`, `containermanagerd`, `fairplayd.H2`, `watchdogd`, `fseventsd`, `distnoted`, `driverkitd`, `timed`, `configd`, `mediaserverd`, `amfid`, `thermalmonitord`, `usermanagerd`, `rapportd`, `nfcd`, `com.ruby.sshd`.
+- **Tests 46–51 (`608 MiB` RAM ceiling diagnosis):**
+  - Applied **4-byte `ICL NOP`** to `iosroot` block `2438140` (`0x39e73f4000`, `ae317804...` → `4a489542...`, exact match with `root-recipe.md`).
+  - Diagnosed random panics (`pmap_assert_free`, `vnode_put`, `mpsc_queue`, `pmap_tte_remove`, `Invalid kernel stack pointer`) as **RAM exhaustion** inside the early bring-up `608 MiB` (`0x50000000 / 0x26000000`) window.
+- **Test 52 (`out/boot_xnu_agni2_test52_2gb_ram.img`, `sha256: 80c3be56b0f8e513517e350fb944fd679cce0ccdb75468add063574710b912b8`) — `2.00 GiB` RAM (`0x140000000 / 0x80000000`) CLEAN & STABLE!**
+  - Upgraded `SWEETXNU` header + embedded ADT to exact `ruby-ios-bringup` `MT6877` values: **`0x140000000 / 0x80000000` (`2,048 MiB`)**, clean kernel (zero `pmap`/`vnode` patches).
+  - **RESULT (`2026-12-26 00:09 IST` video `VID_20261226_000906.mp4`):** **100% tear-free, zero kernel panic across 10+ minutes!** `bluetoothd`, `fairplayd.H2`, `xpcproxy` running cleanly; bottleneck was `RUBY USB: 0346 softbell` log spam × `0x800000` console busy-wait on `cpus=1`.
+- **Test 53 (`out/boot_xnu_agni2_test53_fast_6cpu_2gb.img`, `sha256: 82196528d078de3c85e1e4643fbe6d354315b18d91673ddd7363f510b62b013e`):**
+  - `2.00 GiB` RAM (`0x140000000 / 0x80000000`) + **`cpus=6`** + **`rubyusb=0`** + `0x200000` settle wait.
+  - **RESULT (`2026-12-26 00:48 IST` photo):** **100% tear-free, zero kernel panic, zero crash!** Only `bluetoothd` and `fairplayd.H2` crash-looping (expected: no BT/FairPlay HW on `MT6877`).
+- **Test 54 (`out/boot_xnu_agni2_test54_ios_lockscreen.img`, `sha256: dd814b5d20f2f2e1aa7e7ac619388ee65a0301ced91f464b6d0b3f409eb4d2ad`):** Disabled `fbcon_newline()` flush for exclusive `AppleCLCD::present()` control → Green → Orange → Blue → pure black.
+- **Test 55 (`out/boot_xnu_agni2_test55_present_probe.img`, `sha256: c545fde87ff27beab0c5cb5cfc8510bebdb180d7ced8a6acc31681659d9547e6`):** Added 120-row **Cyan (`0xFF00FFFF`)** bar stub at end of `AppleCLCD::present()` → stayed **pure black**.
+  - **CONFIRMED:** Display/flush pipeline is 100% proven; **`backboardd` / `SpringBoard` has not called `AppleCLCD::present()` yet**.
+- **Test 62 (`out/boot_xnu_agni2_test62_clean_logs.img`, `sha256: 92977e452e2d59dc6d451cb5779051c53074f0c49b25034aa05364fb36e35501`) — ROOT CAUSE FOUND!**
+  - Silenced `SWEET AMFI syscall:` and `exec %s` printfs; extracted real `D22AP` `/product` node (68 MobileGestalt props) from `DeviceTree.d22ap.im4p` via `lzfse` + updated `tools/mkadt_lxx504.py` (`2.00 GiB`, `canvas 1125x2436`, `/product`).
+  - Symbolicated live `sweetsample` stacks directly from `dyld_shared_cache_arm64.symbols` (8,705,811 symbols):
+    - **`backboardd[56]` `t1`:** `-[HIDRemoteDeviceAACPServer btSessionCreate]` → `___BTLocalDeviceGetModulePower_block_invoke` → **`___NSXPCCONNECTION_IS_WAITING_FOR_A_SYNCHRONOUS_REPLY__`** (deadlocked forever waiting for crash-looping `bluetoothd`!).
+    - **`SpringBoard[26]` `t0`:** `-[FBSystemShell _initWithOptions:]` → `-[BKSSystemShellService _activateServerConnectionWithIdleSleepInterval:]` → **`__BKSDisplayServicesGetMainScreenInfo`** (blocked waiting for `backboardd`!).
+- **Test 62 + `btSessionCreate` `ret` (`0x3a27418000`) — ALL-TIME HISTORIC: REAL APPLE iOS 16.7.16 LOGO ON `LXX504`!!**
+  - Patched `-[HIDRemoteDeviceAACPServer btSessionCreate]` (`dyld_shared_cache_arm64.33`, block `2700320`, `in_block=0x4b0`, `f44fbea9` → `c0035fd6` `ret`, SHA `6f32a9a1...` → `262590c8...`).
+  - **RESULT (`2026-12-26 12:07 IST` photo):** `backboardd` unblocked immediately, passed `IOAcceleratorES` matching, and **`AppleCLCD::present()` rendered the REAL, official Apple iOS 16.7.16 logo on the Lava Agni 2 5G `rm692e5` AMOLED!**
+- **Tests 66–71 (`out/boot_xnu_agni2_test71_usb_alive.img`, `sha256: 198c32293fc72e72d5d682856b70e980b9e2d8b56700e9a5259dddf528905fd3`) — ALL-TIME HISTORIC: `display on` + `IOAcceleratorES` + `0.446 ms` LIVE `192.168.7.2` PING!**
+  - Added full verified `MT6877` `RubyGPU` boot-args (`rubygpupwr=2 rubygpucommit=3 rubygpuuc=1 rubygpumulti=1 rubygpubomax=512 rubygpuvmpages=1024 rubymetalu=0`).
+  - **Verified live on `LXX504`:**
+    - `IOK backboardd: matching1 IOAcceleratorES -> IOAcceleratorES` ✅
+    - `IOK backboardd: path IODeviceTree:/product -> IOPlatformDevice` (×9) ✅
+    - `SWEET HID: SweetHIDTouch open -> 1`, `SweetHIDButtons open -> 1` ✅
+    - `SWEET FB: display on` + `sel 4, 68, 5, 3, 57, 15, 22, 29, 33, 79, 74, 12, 6, 27, 17, 84, 50 -> 0x0` ✅
+    - `SWEET SURF: backboardd create id 2 1125x2436 -> 0x0` (×2) ✅
+    - **Apple Logo in `45s`**, **zero kernel panic**, **0-error `CDC ECM` USB Ethernet (`enx02005e77ee01`)**!
+    - **`ping 192.168.7.2`: `3/3 received, 0% packet loss, rtt min/avg/max = 0.446/0.711/1.096 ms`!!**
+- **Next:** Capture live `UDP/5140` / `sweetsample` / `RUBY TTY` output to transition from **Apple Logo → iOS 16.7.16 Lock Screen**, then adapt Goodix `gt9916@5d` touch (SPI3 → I2C `400 kHz`).
