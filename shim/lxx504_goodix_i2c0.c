@@ -50,9 +50,11 @@ extern void delay(int usec);
 #define I2C_TRANSAC_LEN         0x18u
 #define I2C_TIMING              0x20u
 #define I2C_START               0x24u
+#define I2C_IO_CONFIG           0x28u
 #define I2C_FIFO_STAT           0x30u
 #define I2C_FIFO_ADDR_CLR       0x38u
 #define I2C_SOFTRESET           0x50u
+#define I2C_DCM_EN              0x54u
 #define I2C_LTIMING             0x60u
 #define I2C_TRANSFER_LEN_AUX    0x6cu
 #define I2C_CLOCK_DIV           0x70u
@@ -371,11 +373,21 @@ lxx_gt_power_on(void)
 static void
 lxx_i2c_reset(void)
 {
+	uint32_t tim = lxx_rd32(lxx_gt.i2c, I2C_TIMING);
+	uint32_t ltim = lxx_rd32(lxx_gt.i2c, I2C_LTIMING);
+	uint32_t div = lxx_rd32(lxx_gt.i2c, I2C_CLOCK_DIV);
+
 	lxx_wr32(lxx_gt.i2c, I2C_SOFTRESET, 1u);
 	delay(20);
 	lxx_wr32(lxx_gt.i2c, I2C_INTR_MASK, 0u);
 	lxx_wr32(lxx_gt.i2c, I2C_INTR_STAT, 0xffffu);
 	lxx_wr32(lxx_gt.i2c, I2C_FIFO_ADDR_CLR, 1u);
+	lxx_wr32(lxx_gt.i2c, I2C_DCM_EN, 0u);
+	/* Restore/program timing + open-drain (SOFTRESET clears these!) */
+	lxx_wr32(lxx_gt.i2c, I2C_IO_CONFIG, 0x0003u);
+	lxx_wr32(lxx_gt.i2c, I2C_CLOCK_DIV, div ? div : 0u);
+	lxx_wr32(lxx_gt.i2c, I2C_TIMING, tim ? tim : 0x1020u);
+	lxx_wr32(lxx_gt.i2c, I2C_LTIMING, ltim ? ltim : 0x1020u);
 }
 
 static int
@@ -628,8 +640,10 @@ lxx_gt_thread(void *arg, wait_result_t wr)
 	lxx_gt_reset_pin();
 	rc = lxx_gt_dev_confirm();
 	if (rc != 0) {
-		printf("LXX504 GT: confirm failed rc=%d fifo=%04x; exiting\n",
-		    rc, lxx_rd32(lxx_gt.i2c, I2C_FIFO_STAT));
+		printf("LXX504 GT: confirm failed rc=%d st=%04x fifo=%04x tim=%04x; exiting\n",
+		    rc, lxx_rd32(lxx_gt.i2c, I2C_INTR_STAT),
+		    lxx_rd32(lxx_gt.i2c, I2C_FIFO_STAT),
+		    lxx_rd32(lxx_gt.i2c, I2C_TIMING));
 		return;
 	}
 	if (!lxx_gt_version_ok()) {
