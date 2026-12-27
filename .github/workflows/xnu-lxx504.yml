@@ -87,6 +87,8 @@ jobs:
           # LXX504 (MT6877) rm692e5 command-mode AMOLED panel flush inside XNU fbcon (anchor-verified)
           python3 tools/inject_fbcon_dsi.py dxb/patches/0003-sweet-framebuffer-serial-console.patch
           python3 tools/inject_stage0_dsi.py dxb/patches/0010-sweet-early-framebuffer-debug.patch
+          # LXX504 (MT6877) Goodix GT9916 I2C0 (0x5d, /8 scale) touch driver
+          python3 tools/inject_goodix_i2c0.py dxb/patches shim/lxx504_goodix_i2c0.c
           # MT6877 (Dimensity 7050 / 1080): plain arm64, Cortex-A55 target
           sed -i '' 's/ARCHS="x86_64 arm64e" VALID_ARCHS="x86_64 arm64e"/ARCHS="arm64" VALID_ARCHS="arm64" OTHER_CFLAGS="-mkernel -nostdinc -Wno-packed -mcpu=cortex-a55"/' dxb/build.sh
           sed -i '' 's|export CC="$(xcrun -find clang)"|export CC="$CCACHE_WRAP/clang"|; s|export CXX="$(xcrun -find clang++)"|export CXX="$CCACHE_WRAP/clang++"|' dxb/build.sh
@@ -137,6 +139,7 @@ jobs:
           (cd out && shasum -a 256 kernel.* > SHA256SUMS) || true
           if [ -f out/kernel.development.sweet ]; then
             nm out/kernel.development.sweet | grep -E "fbcon_dsi_flush" || { echo "::error::fbcon_dsi_flush missing from built kernel!"; exit 1; }
+            nm out/kernel.development.sweet | grep -E "lxx504_goodix_i2c0_init" || { echo "::error::lxx504_goodix_i2c0_init missing from built kernel!"; exit 1; }
             python3 ruby-ref/ci/kernel_hash.py out/kernel.development.sweet | tee out/kernel-hashes.txt || true
           fi
 
