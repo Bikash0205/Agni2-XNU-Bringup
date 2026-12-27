@@ -75,6 +75,7 @@ struct lxx_gt_state {
 };
 
 static struct lxx_gt_state lxx_gt;
+static int lxx_gt_sleep_chan;
 
 static inline uint32_t
 lxx_rd32(vm_offset_t base, uint32_t off)
@@ -97,7 +98,8 @@ lxx_msleep(uint32_t ms)
 {
 	uint64_t deadline;
 	clock_interval_to_deadline(ms, NSEC_PER_MSEC, &deadline);
-	thread_sleep_deadline(NULL, deadline, THREAD_UNINT);
+	(void)assert_wait_deadline(&lxx_gt_sleep_chan, THREAD_UNINT, deadline);
+	thread_block(THREAD_CONTINUE_NULL);
 }
 
 static void
