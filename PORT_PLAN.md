@@ -162,4 +162,36 @@
     - `SWEET SURF: backboardd create id 2 1125x2436 -> 0x0` (×2) ✅
     - **Apple Logo in `45s`**, **zero kernel panic**, **0-error `CDC ECM` USB Ethernet (`enx02005e77ee01`)**!
     - **`ping 192.168.7.2`: `3/3 received, 0% packet loss, rtt min/avg/max = 0.446/0.711/1.096 ms`!!**
-- **Next:** Capture live `UDP/5140` / `sweetsample` / `RUBY TTY` output to transition from **Apple Logo → iOS 16.7.16 Lock Screen**, then adapt Goodix `gt9916@5d` touch (SPI3 → I2C `400 kHz`).
+- **Tests 72–86 (`out/boot_xnu_agni2_test86_ruby_ls.img`, `sha256: 9cb43749ef188847543e4430f3eba5bd84caad92632b8f2abe92b8ae142528e1`) — ALL-TIME HISTORIC: `SpringBoard` 22 LIVE THREADS + `<SBCoverSheetPrimarySlidingViewController>` + `SBIconView`!**
+  - Verified 4 KiB in-place `iosroot` patches on `UFS LU0` (`0x3793ff8000 + block * 4096`), every original 4 KiB block backed up in `out/*_orig_4k.bin`:
+    - `0x39ddcf4000` (blk `2399484`, `+0xa10`, `dyld.11`): `-[ISDefaults init]` MG call → `mov x0, #0` (`83ef7ff9...` → `0fbc7817...`)
+    - `0x39b7d05000` (blk `2243853`, `+0xf8c`, `dyld.01`): `_LSPreferences::with` `dispatch_sync` → `nop` (`900aeb9b...` → `1a844806...`)
+    - `0x39b7d3f000` (blk `2243911`, `+0xe50`, `dyld.01`): `-[_LSInstallProgressService performJournalRecovery]` → `ret` (`d35996b9...` → `3bebd0bb...`)
+    - `0x39b7d39000` (blk `2243905`, `+0xb84`, `dyld.01`): `-[_LSInstallProgressService restoreInactiveInstalls]` → `ret` (`9cc25c06...` → `40fa66e5...`)
+    - `0x39b7c84000` (blk `2243724`, `+0xcc8`/`+0xe1c`, `dyld.01`): `-[LSDatabaseRebuildContext registerItems:]` + `finishAndArmSaveTimer` → inline block invoke (`df704f71...` → `1b18215b...`)
+    - `0x39b7d13000` (blk `2243867`, `+0x98`, `dyld.01`): `_LSCreateRegistrationData` queue assert → `nop` (`3cb8b0a1...` → `92dc591b...`)
+    - `0x39c3bed000` (blk `2292725`, `+0xd7c`/`+0xe94`, `dyld.03`): `__dispatch_assert_queue_fail` + looping caller → `ret` (`cbd027f4...` → `08c37659...`)
+    - `0x39b7c2d000` (blk `2243637`, `+0xab8`, `dyld.01`): `-[LSApplicationRestrictionsManager isRatingAllowed:]` → `mov w0, #1; ret` (`92e2a273...` → `9f91c275...`)
+    - `0x39b7c52000` (blk `2243674`, `+0xf4c`, `dyld.01`): `-[LSApplicationRestrictionsManager isApplicationRestricted:checkFlags:]` → `mov w0, #0; ret` (`b45f2e8d...` → `1f455df9...`)
+    - `0x39b7c86000` (blk `2243726`, `+0x74`, `dyld.01`): `performContainerizedContentScan:` wait → `nop` (`2ab77af4...` → `97015ad2...`)
+    - `0x39b7cbd000` (blk `2243781`, `+0x2c8`, `dyld.01`): `createAndSeedLocalDatabase:` ready-signal block → inline invoke (`412a0e8d...` → `41d4c031...`)
+    - `0x39b7cb9000` (blk `2243777`, `+0xd58`, `dyld.01`): `_LSArmSaveTimerWithTimeout` queue assert → `nop` (`668e587d...` → `5f2bbd1a...`)
+    - `0x39b7c28000` (blk `2243632`, `+0x7c0`, `dyld.01`): `_LSCopyServerStore` sync XPC → `nop` (`04f2dc7e...` → `48876be8...`)
+    - `0x39d9ca6000` (blk `2383022`, `+0x2f8`, `dyld.11`): `_iOS_BYSetupAssistantNeedsToRun` → `mov w0, #0; ret` (`5979d650...` → `fba9e798...`)
+    - `0x39c7770000` (blk `2307960`, `+0xe98`, `dyld.05`): `_figXPCCreateXPCConnectionInternal` → `mov w0, #-1` (`ec27cf3f...` → `0de0dc19...`)
+    - `0x39bce70000` (blk `2264696`, `+0xf4c`/`+0xf50`, `dyld.03`): `-[__NSSetM removeObject:]` nil throw sites → branch to epilogue (`d8c16140...` → `4e128114...`)
+    - `0x39c81f9000` (blk `2310657`, `+0x6b4`, `dyld.05`): `-[CHSChronoServicesConnection descriptors:]` → `mov x0, #0; ret` (`5a560eef...` → `5f1a3102...`)
+    - `0x3a0b08b000` (blk `2584723`, `+0xcf0`, `dyld.25`): `-[BluetoothManager _attach]` → `mov w0, #0; ret` (`366b2da5...` → `4e649f43...`)
+    - `0x39dbfda000` (blk `2392034`, `+0x3c8`, `dyld.11`): `-[CBManager startWithQueue:options:sessionType:]` → `ret` (`0dbd2374...` → `304ecefe...`)
+    - `0x39fc109000` (blk `2523409`, `+0x558`, `dyld.21`): `-[SBStatusBarStateAggregator _updateBluetoothBatteryItem]` → `ret` (`71d07fc6...` → `c81e45b9...`)
+    - `0x39fc108000` (blk `2523408`, `+0xf78`, `dyld.21`): `-[SBStatusBarStateAggregator _updateBluetoothItem]` → `ret` (`110c838d...` → `9b094a04...`)
+    - `0x39fbb95000` (blk `2522013`, `+0xa70`, `dyld.21`): `-[SBUIController playChargingChimeIfAppropriate]` → `ret` (`594e59e5...` → `6b3d6c76...`)
+    - `0x39fbd6b000` (blk `2522483`, `+0x210`, `dyld.21`): `-[SBSystemStatusBatteryDataProvider _updateData]` → `ret` (`5b6e2d8e...` → `742862c5...`)
+    - `0x39d26a9000` (blk `2352817`, `+0x754`, `dyld.09`): `libMobileGestalt.dylib` sync XPC helper → `mov x0, #0` (`30a8a306...` → `03023d13...`)
+  - **Verified live on `LXX504`:**
+    - `lsd` 100% idle (`_runServerMainRunLoop` / `wqthread_park`), zero crashes.
+    - `SpringBoard` alive with **22 healthy threads (`t0..t21`)**, zero crashes: reached `<SBCoverSheetPrimarySlidingViewController>`, `-[SBIconView configureMatchingIconView:]`, `-[NCLaunchStats predictedWidgetUsage]`, `-[SPUIAppService init]`.
+    - `rubygpupwr=0` confirmed to break `IOAcceleratorES` matching (`matching1 IOAcceleratorES -> none` loop); **`rubygpupwr=2 rubygpucommit=0 rubygpuuc=0 rubygpumulti=0 rubymetalu=0`** is the clean CPU-rendering config.
+    - `Test 82` confirmed re-enabling `fbcon_newline()` while `AppleCLCD::present()` runs causes `DSI0_START` static; keep `fbcon_newline()` disabled (`0x1400001f`) for UI builds.
+    - `Test 86` (`sweetfb_noconsole=1`, `sweetfb_hz=30`, no `-v`): `SWEET FB: display on` → `sel 79 -> 0x0` → `exec xpcproxy`, then `backboardd` stops submitting frames.
+- **Next:** Inspect why `backboardd` stops calling `SwapEnd` after `SWEET FB: display on` → `sel 79` (likely CoreAnimation / `PosterBoard` or missing `AppleCLCD` `vsync` / `swap` reply), then adapt Goodix `gt9916@5d` touch (SPI3 → I2C `400 kHz`).
