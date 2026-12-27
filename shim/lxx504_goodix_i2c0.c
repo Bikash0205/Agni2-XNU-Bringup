@@ -384,11 +384,12 @@ lxx_i2c_reset(void)
 	lxx_wr32(lxx_gt.i2c, I2C_INTR_STAT, 0xffffu);
 	lxx_wr32(lxx_gt.i2c, I2C_FIFO_ADDR_CLR, 1u);
 	lxx_wr32(lxx_gt.i2c, I2C_DCM_EN, 0u);
+	/* Open-drain + safe ~100 kHz clock divider (MT6877 source ~124.8 MHz) */
 	lxx_wr32(lxx_gt.i2c, I2C_EXT_CONF, 0x8001u);
 	lxx_wr32(lxx_gt.i2c, I2C_IO_CONFIG, 0x0003u); /* open-drain */
-	lxx_wr32(lxx_gt.i2c, I2C_CLOCK_DIV, 0u);      /* clock-div=<1> */
-	lxx_wr32(lxx_gt.i2c, I2C_TIMING, 0x1020u);
-	lxx_wr32(lxx_gt.i2c, I2C_LTIMING, 0x1020u);
+	lxx_wr32(lxx_gt.i2c, I2C_CLOCK_DIV, 0x0f0fu); /* ~100 kHz safe */
+	lxx_wr32(lxx_gt.i2c, I2C_TIMING, 0x0020u);
+	lxx_wr32(lxx_gt.i2c, I2C_LTIMING, 0x0020u);
 }
 
 static int
@@ -650,11 +651,23 @@ lxx_gt_thread(void *arg, wait_result_t wr)
 		lxx_gt.sa_off = (sa94 == ((uint32_t)LXX_GT_ADDR << 1)) ? I2C_SLAVE_ADDR_V3 : I2C_SLAVE_ADDR_V2;
 	}
 	lxx_gt_reset_pin();
-	/* Try 0x5d first (INT=LOW strap), fallback to 0x14 */
-	rc = lxx_gt_dev_confirm();
-	if (rc != 0) {
-		lxx_gt.addr = 0x14u;
-		rc = lxx_gt_dev_confirm();
+	/* Try safe ~100 kHz (0x0f0f), ~315 kHz (0x0505), and LK-style (0x1f1f) across 0x5d/0x14 */
+	{
+		static const uint32_t divs[] = { 0x0f0fu, 0x0505u, 0x1f1fu };
+		static const uint8_t addrs[] = { 0x5du, 0x14u };
+		int di, ai;
+		rc = -1;
+		for (di = 0; di < 3 && rc != 0; di++) {
+			lxx_wr32(lxx_gt.i2c, I2C_CLOCK_DIV, divs[di]);
+			for (ai = 0; ai < 2 && rc != 0; ai++) {
+				lxx_gt.addr = addrs[ai];
+				rc = lxx_gt_dev_confirm();
+				if (rc == 0) {
+					printf("LXX504 GT: confirm OK addr=0x%02x div=%04x\n",
+					    lxx_gt.addr, divs[di]);
+				}
+			}
+		}
 	}
 	if (rc != 0) {
 		printf("LXX504 GT: confirm(0x5d/0x14) failed rc=%d st=%04x io=%04x aux=%04x div=%04x; exiting\n",
