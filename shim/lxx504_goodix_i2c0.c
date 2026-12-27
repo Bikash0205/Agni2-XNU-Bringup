@@ -582,18 +582,23 @@ lxx_gt_poll_once(void)
 static void
 lxx_gt_thread(void *arg, wait_result_t wr)
 {
-	/* Candidate MT6877 I2C pad pairs from lxx504_dtbo_0.dts gpio_init_default
-	 * (mode=1 open-drain pull-up pairs adjacent to proven I2C5 GPIO132/133). */
+	/* Candidate MT6877 I2C pad pairs from lxx504_dtbo_0.dts gpio_init_default.
+	 * Test 112d proved:
+	 *   132/133 = i2c5 (MT6360@64)
+	 *   134/135 = i2c7 (fsa4480@42, acks=3)
+	 *   186/187 = acks=1 (first=0x66)
+	 *   136/137, 143/144, 145/146, 180/181 = m=1/1 hi, acks=0
+	 * Now probe those + swapped (SDA,SCL) + 128/129, 130/131 at ultra-safe ~25 kHz. */
 	static const uint32_t pairs[][2] = {
-		{ 134u, 135u },
-		{ 136u, 137u },
-		{ 143u, 144u },
-		{ 145u, 146u },
-		{ 180u, 181u },
-		{ 186u, 187u },
+		{ 136u, 137u }, { 137u, 136u },
+		{ 143u, 144u }, { 144u, 143u },
+		{ 145u, 146u }, { 146u, 145u },
+		{ 180u, 181u }, { 181u, 180u },
+		{ 128u, 129u }, { 130u, 131u },
 	};
 	static const uint8_t addrs[] = { 0x5du, 0x14u };
 	uint32_t pi, bad = 0;
+	uint32_t int_di, rst_di, iovdd_di;
 	bool found = false;
 	(void)arg;
 	(void)wr;
@@ -601,8 +606,12 @@ lxx_gt_thread(void *arg, wait_result_t wr)
 	/* 1. Power up MT6360 LDO3 (1.8V) & LDO2 (3.3V) via proven I2C5 bit-bang */
 	(void)lxx_gt_power_on();
 
-	/* 2. Reset GT9916 with INT=LOW strap -> 0x5d */
+	/* 2. Reset GT9916 with INT=LOW strap -> 0x5d, give generous wake settle */
 	lxx_gt_reset_pin();
+	lxx_msleep(80u);
+	int_di   = (lxx_rd32(lxx_gt.gpio, GPIO_DI(0)) & GPIO_INT_BIT) ? 1u : 0u;
+	rst_di   = (lxx_rd32(lxx_gt.gpio, GPIO_DI(0)) & GPIO_RESET_BIT) ? 1u : 0u;
+	iovdd_di = (lxx_rd32(lxx_gt.gpio, GPIO_DI(3)) & GPIO_IOVDD_BIT) ? 1u : 0u;
 
 	/* 3. Probe each candidate I2C pad pair with open-drain bit-bang */
 	for (pi = 0; pi < (sizeof(pairs) / sizeof(pairs[0])) && !found; pi++) {
@@ -611,7 +620,7 @@ lxx_gt_thread(void *arg, wait_result_t wr)
 		struct lxx_bb_bus bus;
 		int ai;
 
-		bb_init_bus(&bus, scl, sda, 8);
+		bb_init_bus(&bus, scl, sda, 15);
 		(void)bb_set_mode(scl, 0u);
 		(void)bb_set_mode(sda, 0u);
 		bb_scl_rel(&bus);
@@ -660,7 +669,8 @@ lxx_gt_thread(void *arg, wait_result_t wr)
 	}
 
 	if (!found) {
-		printf("LXX504 GT: no GT9916 found on candidate pairs; exiting\n");
+		printf("LXX504 GT: pins int=%u rst=%u iovdd=%u; none found; exiting\n",
+		    int_di, rst_di, iovdd_di);
 		return;
 	}
 
