@@ -53,8 +53,12 @@ extern void delay(int usec);
 #define GT_PMIC_ADDR            0x64u
 #define GT_LDO3_EN              0x05u
 #define GT_LDO3_VOUT            0x09u
+#define GT_LDO5_EN              0x0bu
+#define GT_LDO5_VOUT            0x0fu
 #define GT_LDO2_EN              0x11u
 #define GT_LDO2_VOUT            0x15u
+#define GT_LDO1_EN              0x17u
+#define GT_LDO1_VOUT            0x1bu
 
 struct lxx_bb_bus {
 	uint32_t scl_dir, scl_do, scl_di, scl_bit;
@@ -357,7 +361,15 @@ lxx_gt_power_on(void)
 		printf("LXX504 GT: MT6360 read failed\n");
 		return false;
 	}
-	printf("LXX504 GT: pre LDO3=%02x/%02x LDO2=%02x/%02x\n", en3, v3, en2, v2);
+	{
+		uint8_t en1 = 0, v1 = 0, en5 = 0, v5 = 0;
+		(void)pmic_read(&i2c5, GT_LDO1_EN, &en1);
+		(void)pmic_read(&i2c5, GT_LDO1_VOUT, &v1);
+		(void)pmic_read(&i2c5, GT_LDO5_EN, &en5);
+		(void)pmic_read(&i2c5, GT_LDO5_VOUT, &v5);
+		printf("LXX504 GT: LDO1=%02x/%02x LDO2=%02x/%02x LDO3=%02x/%02x LDO5=%02x/%02x\n",
+		    en1, v1, en2, v2, en3, v3, en5, v5);
+	}
 	if (!pmic_write(&i2c5, GT_LDO3_EN, en3 & ~0x40u) ||
 	    !pmic_write(&i2c5, GT_LDO2_EN, en2 & ~0x40u)) {
 		return false;
@@ -590,95 +602,94 @@ lxx_gt_poll_once(void)
 static void
 lxx_gt_thread(void *arg, wait_result_t wr)
 {
-	/* Test 114: focus on the 4 m=1/1 idle-high acks=0 pairs across:
-	 *   (a) g110 untouched + INT=LOW (0x5d)
-	 *   (b) g110=1         + INT=HIGH (0x14)
-	 *   (c) g110=0         + INT=LOW (0x5d)
-	 * Plus check if any chip ACKs 0x08..0x77 on any of those 4 pairs. */
+	/* Test 115: check exact ACK map on active buses (130/131, 134/135, 186/187)
+	 * AND probe the 4 silent m=1/1 pairs with a read-mode ping + confirm, plus
+	 * print raw GPIO14 (INT) / GPIO15 (RST) / GPIO110 (IOVDD) boot levels. */
 	static const uint32_t pairs[][2] = {
+		{ 130u, 131u },
+		{ 134u, 135u },
 		{ 136u, 137u },
 		{ 143u, 144u },
 		{ 145u, 146u },
 		{ 180u, 181u },
+		{ 186u, 187u },
 	};
 	static const uint8_t addrs[] = { 0x5du, 0x14u };
-	static const struct { int strap; int g110; const char *tag; } modes[] = {
-		{ 0, -1, "def/L" },
-		{ 1,  1, "g1/H" },
-		{ 0,  0, "g0/L" },
-	};
-	uint32_t pi, mi, bad = 0;
-	uint32_t int_di = 0, rst_di = 0, iovdd_di = 0;
+	uint32_t pi, bad = 0;
+	uint32_t int_pre, int_rel, rst_di, g110_di;
 	bool found = false;
 	(void)arg;
 	(void)wr;
 
-	/* 1. Power up MT6360 LDO3 (1.8V) & LDO2 (3.3V) via proven I2C5 bit-bang */
+	int_pre = (lxx_rd32(lxx_gt.gpio, GPIO_DI(0)) & GPIO_INT_BIT) ? 1u : 0u;
+	rst_di  = (lxx_rd32(lxx_gt.gpio, GPIO_DI(0)) & GPIO_RESET_BIT) ? 1u : 0u;
+	g110_di = (lxx_rd32(lxx_gt.gpio, GPIO_DI(3)) & GPIO_IOVDD_BIT) ? 1u : 0u;
+	printf("LXX504 GT: boot int=%u rst=%u g110=%u m14=%u m15=%u m110=%u\n",
+	    int_pre, rst_di, g110_di,
+	    bb_get_mode(14u), bb_get_mode(15u), bb_get_mode(110u));
+
+	/* 1. Dump LDO1/2/3/5 and power up LDO3 (1.8V) & LDO2 (3.3V) */
 	(void)lxx_gt_power_on();
 
-	for (mi = 0; mi < 3 && !found; mi++) {
-		lxx_gt_reset_strap(modes[mi].strap, modes[mi].g110);
-		int_di   = (lxx_rd32(lxx_gt.gpio, GPIO_DI(0)) & GPIO_INT_BIT) ? 1u : 0u;
-		rst_di   = (lxx_rd32(lxx_gt.gpio, GPIO_DI(0)) & GPIO_RESET_BIT) ? 1u : 0u;
-		iovdd_di = (lxx_rd32(lxx_gt.gpio, GPIO_DI(3)) & GPIO_IOVDD_BIT) ? 1u : 0u;
-		printf("LXX504 GT: mode=%s int=%u rst=%u g110=%u\n",
-		    modes[mi].tag, int_di, rst_di, iovdd_di);
+	/* 2. Reset GT9916 with INT=LOW strap -> 0x5d, leave GPIO110 untouched */
+	lxx_gt_reset_strap(0, -1);
+	int_rel = (lxx_rd32(lxx_gt.gpio, GPIO_DI(0)) & GPIO_INT_BIT) ? 1u : 0u;
+	printf("LXX504 GT: post-rst int=%u rst=%u\n",
+	    int_rel, (lxx_rd32(lxx_gt.gpio, GPIO_DI(0)) & GPIO_RESET_BIT) ? 1u : 0u);
 
-		for (pi = 0; pi < (sizeof(pairs) / sizeof(pairs[0])) && !found; pi++) {
-			uint32_t scl = pairs[pi][0], sda = pairs[pi][1];
-			uint32_t old_scl = bb_get_mode(scl), old_sda = bb_get_mode(sda);
-			struct lxx_bb_bus bus;
-			int ai;
+	for (pi = 0; pi < (sizeof(pairs) / sizeof(pairs[0])) && !found; pi++) {
+		uint32_t scl = pairs[pi][0], sda = pairs[pi][1];
+		uint32_t old_scl = bb_get_mode(scl), old_sda = bb_get_mode(sda);
+		struct lxx_bb_bus bus;
+		int ai;
 
-			bb_init_bus(&bus, scl, sda, 12);
-			(void)bb_set_mode(scl, 0u);
-			(void)bb_set_mode(sda, 0u);
-			bb_scl_rel(&bus);
-			bb_sda_rel(&bus);
-			delay(30);
+		bb_init_bus(&bus, scl, sda, 10);
+		(void)bb_set_mode(scl, 0u);
+		(void)bb_set_mode(sda, 0u);
+		bb_scl_rel(&bus);
+		bb_sda_rel(&bus);
+		delay(30);
 
-			if (!bb_scl_is_high(&bus) || !bb_sda_is_high(&bus)) {
-				(void)bb_set_mode(scl, old_scl);
-				(void)bb_set_mode(sda, old_sda);
-				continue;
-			}
+		if (!bb_scl_is_high(&bus) || !bb_sda_is_high(&bus)) {
+			(void)bb_set_mode(scl, old_scl);
+			(void)bb_set_mode(sda, old_sda);
+			continue;
+		}
 
-			for (ai = 0; ai < 2 && !found; ai++) {
-				if (bb_ping(&bus, addrs[ai])) {
-					lxx_gt.tp_bus = bus;
-					lxx_gt.addr = addrs[ai];
-					if (lxx_gt_dev_confirm() == 0) {
-						printf("LXX504 GT: FOUND pair %u/%u addr=0x%02x mode=%s\n",
-						    scl, sda, addrs[ai], modes[mi].tag);
-						found = true;
-					} else {
-						printf("LXX504 GT: pair %u/%u ACK 0x%02x confirm fail (%s)\n",
-						    scl, sda, addrs[ai], modes[mi].tag);
-					}
+		for (ai = 0; ai < 2 && !found; ai++) {
+			if (bb_ping(&bus, addrs[ai])) {
+				lxx_gt.tp_bus = bus;
+				lxx_gt.addr = addrs[ai];
+				if (lxx_gt_dev_confirm() == 0) {
+					printf("LXX504 GT: FOUND pair %u/%u addr=0x%02x\n",
+					    scl, sda, addrs[ai]);
+					found = true;
 				}
 			}
+		}
 
-			if (!found) {
-				uint8_t a, first = 0, cnt = 0;
-				for (a = 0x08u; a <= 0x77u; a++) {
-					if (bb_ping(&bus, a)) {
-						if (!first) first = a;
-						cnt++;
-					}
+		if (!found) {
+			uint8_t a, list[6];
+			uint32_t cnt = 0;
+			for (a = 0x08u; a <= 0x77u; a++) {
+				if (bb_ping(&bus, a)) {
+					if (cnt < 6u) list[cnt] = a;
+					cnt++;
 				}
-				if (cnt) {
-					printf("LXX504 GT: %s pair %u/%u acks=%u first=0x%02x\n",
-					    modes[mi].tag, scl, sda, cnt, first);
-				}
-				(void)bb_set_mode(scl, old_scl);
-				(void)bb_set_mode(sda, old_sda);
 			}
+			if (cnt) {
+				printf("LXX504 GT: %u/%u n=%u [%02x %02x %02x %02x]\n",
+				    scl, sda, cnt,
+				    cnt > 0 ? list[0] : 0, cnt > 1 ? list[1] : 0,
+				    cnt > 2 ? list[2] : 0, cnt > 3 ? list[3] : 0);
+			}
+			(void)bb_set_mode(scl, old_scl);
+			(void)bb_set_mode(sda, old_sda);
 		}
 	}
 
 	if (!found) {
-		printf("LXX504 GT: pins int=%u rst=%u g110=%u; none found; exiting\n",
-		    int_di, rst_di, iovdd_di);
+		printf("LXX504 GT: none found (int=%u->%u)\n", int_pre, int_rel);
 		return;
 	}
 
