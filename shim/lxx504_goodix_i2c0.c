@@ -3,12 +3,15 @@
  *
  * Verified from lxx504_dtb_0.dts / lxx504_dtbo_0.dts:
  *   - Controller: i2c0@11e00000 (mediatek,mt6877-i2c, 400 kHz)
- *   - Clock gate: imp_iic_wrap 0x11e01000 (sta=0xe00, clr=0xe04, set=0xe08)
  *   - Slave:      gt9916@5d (goodix,brl-d, 7-bit address 0x5d)
  *   - Power:      mt6360 LDO3/VMC (1.8V, 0x3a) & LDO2/VTP (3.3V, 0xd0) on I2C5
- *   - IRQ/Reset:  GPIO 14 (EINT 14) / GPIO 15
+ *   - IRQ/Reset:  GPIO 14 (EINT 14) / GPIO 15, IOVDD switch: GPIO 110
  *   - Range:      panel-max-x = 0x21c0 (8640), panel-max-y = 0x4b00 (19200)
  *                 -> divide by 8 for 1080x2400 canvas coordinates
+ *
+ * Uses proven open-drain GPIO bit-bang I2C (same engine that brought up MT6360
+ * on I2C5 GPIO132/133 on the first try) to auto-detect the MT6877 I2C0 pad pair
+ * and bypass MT6877 hardware I2C controller timing/reset quirks.
  */
 #if defined(ARM64_BOARD_CONFIG_SWEET)
 #include <sys/param.h>
@@ -24,53 +27,16 @@ extern vm_offset_t ml_io_map(vm_offset_t, vm_size_t);
 extern void sweet_hid_touch(int finger, int down, int x, int y);
 extern void delay(int usec);
 
-#define LXX_I2C0_PA             0x11e00000UL
-#define LXX_IMP_CG_STA          0x1e00u /* 0x11e01e00 relative to 0x11e00000 */
-#define LXX_IMP_CG_CLR          0x1e04u /* 0x11e01e04 relative to 0x11e00000 */
 #define LXX_GPIO_PAGE_PA        0x10004000UL
 #define LXX_GPIO_OFF            0x1000u /* 0x10005000 relative to 0x10004000 */
 
-#define LXX_GT_ADDR             0x5du
 #define LXX_GT_MAX_FINGERS      2
 #define LXX_GT_POLL_MS          8u
 #define LXX_GT_BAD_LIMIT        50u
-#define LXX_GT_FIFO_CHUNK       8u
 
 #define LXX_REG_CONFIRM         0x10000u
 #define LXX_REG_VERSION         0x10014u
 #define LXX_REG_TOUCH           0x10308u
-
-/* MediaTek mt_i2c_regs_v3 offsets (exact Linux i2c-mt65xx.c table) */
-#define I2C_DATA_PORT           0x00u
-#define I2C_SLAVE_ADDR_V2       0x04u
-#define I2C_INTR_MASK           0x08u
-#define I2C_INTR_STAT           0x0cu
-#define I2C_CONTROL             0x10u
-#define I2C_TRANSFER_LEN        0x14u
-#define I2C_TRANSAC_LEN         0x18u
-#define I2C_DELAY_LEN           0x1cu
-#define I2C_TIMING              0x20u
-#define I2C_START               0x24u
-#define I2C_EXT_CONF            0x28u
-#define I2C_LTIMING             0x2cu
-#define I2C_HS                  0x30u
-#define I2C_IO_CONFIG           0x34u
-#define I2C_FIFO_ADDR_CLR       0x38u
-#define I2C_TRANSFER_LEN_AUX    0x44u
-#define I2C_CLOCK_DIV           0x48u
-#define I2C_SOFTRESET           0x50u
-#define I2C_DCM_EN              0x54u
-#define I2C_SLAVE_ADDR_V3       0x94u
-
-#define I2C_INTR_COMP           (1u << 0)
-#define I2C_INTR_ACKERR         (1u << 1)
-#define I2C_INTR_HS_NACKERR     (1u << 2)
-#define I2C_INTR_ERR            (I2C_INTR_ACKERR | I2C_INTR_HS_NACKERR)
-
-#define I2C_CTRL_RS_STOP        (1u << 1)
-#define I2C_CTRL_CLK_EXT_EN     (1u << 3)
-#define I2C_CTRL_DIR_CHANGE     (1u << 4)
-#define I2C_CTRL_ACKERR_DET_EN  (1u << 5)
 
 /* MTK GPIO register offsets (relative to 0x10005000) */
 #define GPIO_DIR(n)             (0x000u + ((n) * 0x10u))
@@ -78,29 +44,28 @@ extern void delay(int usec);
 #define GPIO_DI(n)              (0x200u + ((n) * 0x10u))
 #define GPIO_MODE(n)            (0x300u + ((n) * 0x10u))
 
-/* I2C5 bit-bang for MT6360 LDO sub-address 0x64: GPIO132 SCL / GPIO133 SDA */
-#define GT_SCL                  (1u << 4)
-#define GT_SDA                  (1u << 5)
-#define GT_I2C5_MODE            0x400u
-#define GT_I2C5_DIR             GPIO_DIR(4)
-#define GT_I2C5_DO              GPIO_DO(4)
-#define GT_I2C5_DI              GPIO_DI(4)
-
-/* Reset GPIO15 (bank 0), IOVDD switch GPIO110 (bank 3) */
+/* Reset GPIO15 (bank 0), INT GPIO14 (bank 0), IOVDD switch GPIO110 (bank 3) */
+#define GPIO_INT_BIT            (1u << 14)
 #define GPIO_RESET_BIT          (1u << 15)
 #define GPIO_IOVDD_BIT          (1u << 14)
 
-/* MT6360 LDO sub-address on I2C5 */
+/* MT6360 LDO sub-address on I2C5 (GPIO132 SCL / GPIO133 SDA) */
 #define GT_PMIC_ADDR            0x64u
 #define GT_LDO3_EN              0x05u
 #define GT_LDO3_VOUT            0x09u
 #define GT_LDO2_EN              0x11u
 #define GT_LDO2_VOUT            0x15u
 
+struct lxx_bb_bus {
+	uint32_t scl_dir, scl_do, scl_di, scl_bit;
+	uint32_t sda_dir, sda_do, sda_di, sda_bit;
+	uint32_t scl_pin, sda_pin;
+	int dly;
+};
+
 struct lxx_gt_state {
-	vm_offset_t i2c;
 	vm_offset_t gpio;
-	uint32_t sa_off;
+	struct lxx_bb_bus tp_bus;
 	uint8_t addr;
 	uint32_t active;
 	int x[LXX_GT_MAX_FINGERS];
@@ -135,122 +100,173 @@ lxx_msleep(uint32_t ms)
 	thread_block(THREAD_CONTINUE_NULL);
 }
 
-/* ---- I2C5 bit-bang for MT6360 LDO2/LDO3 power rails ---- */
+/* ---- Generic open-drain GPIO bit-bang I2C ---- */
 
 static void
-lxx_gpio_set_do(uint32_t off, uint32_t mask, bool high)
+bb_init_bus(struct lxx_bb_bus *b, uint32_t scl_pin, uint32_t sda_pin, int dly)
 {
-	uint32_t v = lxx_rd32(lxx_gt.gpio, off);
-	lxx_wr32(lxx_gt.gpio, off, high ? (v | mask) : (v & ~mask));
+	b->scl_pin = scl_pin;
+	b->sda_pin = sda_pin;
+	b->scl_dir = GPIO_DIR(scl_pin / 32u);
+	b->scl_do  = GPIO_DO(scl_pin / 32u);
+	b->scl_di  = GPIO_DI(scl_pin / 32u);
+	b->scl_bit = 1u << (scl_pin % 32u);
+	b->sda_dir = GPIO_DIR(sda_pin / 32u);
+	b->sda_do  = GPIO_DO(sda_pin / 32u);
+	b->sda_di  = GPIO_DI(sda_pin / 32u);
+	b->sda_bit = 1u << (sda_pin % 32u);
+	b->dly = dly;
 }
 
-static void
-bb_scl_rel(void)
+static uint32_t
+bb_get_mode(uint32_t pin)
 {
-	lxx_wr32(lxx_gt.gpio, GT_I2C5_DIR, lxx_rd32(lxx_gt.gpio, GT_I2C5_DIR) & ~GT_SCL);
+	uint32_t r = lxx_rd32(lxx_gt.gpio, GPIO_MODE(pin / 8u));
+	return (r >> ((pin % 8u) * 4u)) & 0xfu;
 }
 
-static void
-bb_scl_low(void)
+static uint32_t
+bb_set_mode(uint32_t pin, uint32_t mode)
 {
-	lxx_gpio_set_do(GT_I2C5_DO, GT_SCL, false);
-	lxx_wr32(lxx_gt.gpio, GT_I2C5_DIR, lxx_rd32(lxx_gt.gpio, GT_I2C5_DIR) | GT_SCL);
+	uint32_t off = GPIO_MODE(pin / 8u);
+	uint32_t sh = (pin % 8u) * 4u;
+	uint32_t r = lxx_rd32(lxx_gt.gpio, off);
+	uint32_t old = (r >> sh) & 0xfu;
+	lxx_wr32(lxx_gt.gpio, off, (r & ~(0xfu << sh)) | ((mode & 0xfu) << sh));
+	return old;
 }
 
-static void
-bb_sda_rel(void)
+static inline void
+bb_scl_rel(const struct lxx_bb_bus *b)
 {
-	lxx_wr32(lxx_gt.gpio, GT_I2C5_DIR, lxx_rd32(lxx_gt.gpio, GT_I2C5_DIR) & ~GT_SDA);
+	lxx_wr32(lxx_gt.gpio, b->scl_dir, lxx_rd32(lxx_gt.gpio, b->scl_dir) & ~b->scl_bit);
 }
 
-static void
-bb_sda_low(void)
+static inline void
+bb_scl_low(const struct lxx_bb_bus *b)
 {
-	lxx_gpio_set_do(GT_I2C5_DO, GT_SDA, false);
-	lxx_wr32(lxx_gt.gpio, GT_I2C5_DIR, lxx_rd32(lxx_gt.gpio, GT_I2C5_DIR) | GT_SDA);
+	lxx_wr32(lxx_gt.gpio, b->scl_do, lxx_rd32(lxx_gt.gpio, b->scl_do) & ~b->scl_bit);
+	lxx_wr32(lxx_gt.gpio, b->scl_dir, lxx_rd32(lxx_gt.gpio, b->scl_dir) | b->scl_bit);
 }
 
-static bool
-bb_sda_read(void)
+static inline void
+bb_sda_rel(const struct lxx_bb_bus *b)
 {
-	bb_sda_rel();
+	lxx_wr32(lxx_gt.gpio, b->sda_dir, lxx_rd32(lxx_gt.gpio, b->sda_dir) & ~b->sda_bit);
+}
+
+static inline void
+bb_sda_low(const struct lxx_bb_bus *b)
+{
+	lxx_wr32(lxx_gt.gpio, b->sda_do, lxx_rd32(lxx_gt.gpio, b->sda_do) & ~b->sda_bit);
+	lxx_wr32(lxx_gt.gpio, b->sda_dir, lxx_rd32(lxx_gt.gpio, b->sda_dir) | b->sda_bit);
+}
+
+static inline bool
+bb_sda_read(const struct lxx_bb_bus *b)
+{
+	bb_sda_rel(b);
 	delay(2);
-	return (lxx_rd32(lxx_gt.gpio, GT_I2C5_DI) & GT_SDA) != 0;
+	return (lxx_rd32(lxx_gt.gpio, b->sda_di) & b->sda_bit) != 0;
+}
+
+static inline bool
+bb_scl_is_high(const struct lxx_bb_bus *b)
+{
+	return (lxx_rd32(lxx_gt.gpio, b->scl_di) & b->scl_bit) != 0;
+}
+
+static inline bool
+bb_sda_is_high(const struct lxx_bb_bus *b)
+{
+	return (lxx_rd32(lxx_gt.gpio, b->sda_di) & b->sda_bit) != 0;
 }
 
 static void
-bb_start(void)
+bb_start(const struct lxx_bb_bus *b)
 {
-	bb_sda_rel();
-	bb_scl_rel();
-	delay(5);
-	bb_sda_low();
-	delay(5);
-	bb_scl_low();
-	delay(5);
+	bb_sda_rel(b);
+	bb_scl_rel(b);
+	delay(b->dly);
+	bb_sda_low(b);
+	delay(b->dly);
+	bb_scl_low(b);
+	delay(b->dly);
 }
 
 static void
-bb_stop(void)
+bb_stop(const struct lxx_bb_bus *b)
 {
-	bb_sda_low();
-	delay(5);
-	bb_scl_rel();
-	delay(5);
-	bb_sda_rel();
-	delay(5);
+	bb_sda_low(b);
+	delay(b->dly);
+	bb_scl_rel(b);
+	delay(b->dly);
+	bb_sda_rel(b);
+	delay(b->dly);
 }
 
 static bool
-bb_write_byte(uint8_t b)
+bb_write_byte(const struct lxx_bb_bus *b, uint8_t byte)
 {
 	int i;
 	bool ack;
 
 	for (i = 7; i >= 0; i--) {
-		if ((b >> i) & 1) bb_sda_rel(); else bb_sda_low();
-		delay(5);
-		bb_scl_rel();
-		delay(5);
-		bb_scl_low();
-		delay(5);
+		if ((byte >> i) & 1) bb_sda_rel(b); else bb_sda_low(b);
+		delay(b->dly);
+		bb_scl_rel(b);
+		delay(b->dly);
+		bb_scl_low(b);
+		delay(b->dly);
 	}
-	bb_sda_rel();
-	delay(5);
-	bb_scl_rel();
-	delay(5);
-	ack = !bb_sda_read();
-	bb_scl_low();
-	delay(5);
+	bb_sda_rel(b);
+	delay(b->dly);
+	bb_scl_rel(b);
+	delay(b->dly);
+	ack = !bb_sda_read(b);
+	bb_scl_low(b);
+	delay(b->dly);
 	return ack;
 }
 
 static uint8_t
-bb_read_byte(bool ack)
+bb_read_byte(const struct lxx_bb_bus *b, bool ack)
 {
-	uint8_t b = 0;
+	uint8_t byte = 0;
 	int i;
 
 	for (i = 7; i >= 0; i--) {
-		bb_sda_rel();
-		delay(5);
-		bb_scl_rel();
-		delay(5);
-		if (bb_sda_read()) b |= (uint8_t)(1u << i);
-		bb_scl_low();
-		delay(5);
+		bb_sda_rel(b);
+		delay(b->dly);
+		bb_scl_rel(b);
+		delay(b->dly);
+		if (bb_sda_read(b)) byte |= (uint8_t)(1u << i);
+		bb_scl_low(b);
+		delay(b->dly);
 	}
-	bb_sda_rel();
-	delay(5);
-	if (ack) bb_sda_low();
-	delay(5);
-	bb_scl_rel();
-	delay(5);
-	bb_scl_low();
-	delay(5);
-	bb_sda_rel();
-	return b;
+	bb_sda_rel(b);
+	delay(b->dly);
+	if (ack) bb_sda_low(b);
+	delay(b->dly);
+	bb_scl_rel(b);
+	delay(b->dly);
+	bb_scl_low(b);
+	delay(b->dly);
+	bb_sda_rel(b);
+	return byte;
 }
+
+static bool
+bb_ping(const struct lxx_bb_bus *b, uint8_t addr)
+{
+	bool ack;
+	bb_start(b);
+	ack = bb_write_byte(b, (uint8_t)(addr << 1));
+	bb_stop(b);
+	return ack;
+}
+
+/* ---- MT6360 LDO2/LDO3 power rails on I2C5 (GPIO132/133) ---- */
 
 static uint8_t
 lxx_crc8(const uint8_t *p, int n)
@@ -268,24 +284,24 @@ lxx_crc8(const uint8_t *p, int n)
 }
 
 static bool
-pmic_read(uint8_t reg, uint8_t *val)
+pmic_read(const struct lxx_bb_bus *b, uint8_t reg, uint8_t *val)
 {
 	uint8_t d[2], c[3];
 
-	bb_start();
-	if (!bb_write_byte(GT_PMIC_ADDR << 1) ||
-	    !bb_write_byte(reg & 0x3fu)) {
-		bb_stop();
+	bb_start(b);
+	if (!bb_write_byte(b, GT_PMIC_ADDR << 1) ||
+	    !bb_write_byte(b, reg & 0x3fu)) {
+		bb_stop(b);
 		return false;
 	}
-	bb_start();
-	if (!bb_write_byte((GT_PMIC_ADDR << 1) | 1u)) {
-		bb_stop();
+	bb_start(b);
+	if (!bb_write_byte(b, (GT_PMIC_ADDR << 1) | 1u)) {
+		bb_stop(b);
 		return false;
 	}
-	d[0] = bb_read_byte(true);
-	d[1] = bb_read_byte(false);
-	bb_stop();
+	d[0] = bb_read_byte(b, true);
+	d[1] = bb_read_byte(b, false);
+	bb_stop(b);
 	c[0] = (GT_PMIC_ADDR << 1) | 1u;
 	c[1] = reg & 0x3fu;
 	c[2] = d[0];
@@ -297,220 +313,164 @@ pmic_read(uint8_t reg, uint8_t *val)
 }
 
 static bool
-pmic_write(uint8_t reg, uint8_t val)
+pmic_write(const struct lxx_bb_bus *b, uint8_t reg, uint8_t val)
 {
 	uint8_t c[3];
 
 	c[0] = GT_PMIC_ADDR << 1;
 	c[1] = reg & 0x3fu;
 	c[2] = val;
-	bb_start();
-	if (!bb_write_byte(GT_PMIC_ADDR << 1) ||
-	    !bb_write_byte(reg & 0x3fu) ||
-	    !bb_write_byte(val) ||
-	    !bb_write_byte(lxx_crc8(c, 3)) ||
-	    !bb_write_byte(0)) {
-		bb_stop();
+	bb_start(b);
+	if (!bb_write_byte(b, GT_PMIC_ADDR << 1) ||
+	    !bb_write_byte(b, reg & 0x3fu) ||
+	    !bb_write_byte(b, val) ||
+	    !bb_write_byte(b, lxx_crc8(c, 3)) ||
+	    !bb_write_byte(b, 0)) {
+		bb_stop(b);
 		return false;
 	}
-	bb_stop();
+	bb_stop(b);
 	return true;
 }
 
 static bool
 lxx_gt_power_on(void)
 {
+	struct lxx_bb_bus i2c5;
 	uint8_t en3 = 0, en2 = 0, v3 = 0, v2 = 0;
-	uint32_t v;
 
 	if (!lxx_gt.gpio) {
 		return false;
 	}
-	/* I2C5 pins 132/133 to GPIO, released */
-	v = lxx_rd32(lxx_gt.gpio, GT_I2C5_MODE);
-	lxx_wr32(lxx_gt.gpio, GT_I2C5_MODE, v & ~(0xffu << 16));
-	lxx_wr32(lxx_gt.gpio, GT_I2C5_DIR, lxx_rd32(lxx_gt.gpio, GT_I2C5_DIR) & ~(GT_SCL | GT_SDA));
-	lxx_wr32(lxx_gt.gpio, GT_I2C5_DO, lxx_rd32(lxx_gt.gpio, GT_I2C5_DO) & ~(GT_SCL | GT_SDA));
+	bb_init_bus(&i2c5, 132u, 133u, 5);
+	(void)bb_set_mode(132u, 0u);
+	(void)bb_set_mode(133u, 0u);
+	bb_scl_rel(&i2c5);
+	bb_sda_rel(&i2c5);
 	delay(20);
-	if ((lxx_rd32(lxx_gt.gpio, GT_I2C5_DI) & (GT_SCL | GT_SDA)) != (GT_SCL | GT_SDA)) {
+	if (!bb_scl_is_high(&i2c5) || !bb_sda_is_high(&i2c5)) {
 		printf("LXX504 GT: I2C5 idle low; skip rail init\n");
 		return false;
 	}
-	if (!pmic_read(GT_LDO3_EN, &en3) || !pmic_read(GT_LDO2_EN, &en2) ||
-	    !pmic_read(GT_LDO3_VOUT, &v3) || !pmic_read(GT_LDO2_VOUT, &v2)) {
+	if (!pmic_read(&i2c5, GT_LDO3_EN, &en3) || !pmic_read(&i2c5, GT_LDO2_EN, &en2) ||
+	    !pmic_read(&i2c5, GT_LDO3_VOUT, &v3) || !pmic_read(&i2c5, GT_LDO2_VOUT, &v2)) {
 		printf("LXX504 GT: MT6360 read failed\n");
 		return false;
 	}
-	printf("LXX504 GT: pre LDO3 en=%02x v=%02x LDO2 en=%02x v=%02x\n", en3, v3, en2, v2);
-	if (!pmic_write(GT_LDO3_EN, en3 & ~0x40u) ||
-	    !pmic_write(GT_LDO2_EN, en2 & ~0x40u)) {
+	if (!pmic_write(&i2c5, GT_LDO3_EN, en3 & ~0x40u) ||
+	    !pmic_write(&i2c5, GT_LDO2_EN, en2 & ~0x40u)) {
 		return false;
 	}
 	lxx_msleep(20u);
 	if (v3 < 0x3au || v3 > 0x40u) {
-		if (!pmic_write(GT_LDO3_VOUT, 0x3au)) return false;
+		if (!pmic_write(&i2c5, GT_LDO3_VOUT, 0x3au)) return false;
 	}
 	if (v2 < 0xd0u || v2 > 0xd9u) {
-		if (!pmic_write(GT_LDO2_VOUT, 0xd0u)) return false;
+		if (!pmic_write(&i2c5, GT_LDO2_VOUT, 0xd0u)) return false;
 	}
-	if (!pmic_read(GT_LDO3_VOUT, &v3) || !pmic_read(GT_LDO2_VOUT, &v2)) {
+	if (!pmic_read(&i2c5, GT_LDO3_VOUT, &v3) || !pmic_read(&i2c5, GT_LDO2_VOUT, &v2)) {
 		return false;
 	}
 	/* IOVDD switch GPIO110 high, then VMC 1.8V and VTP 3.3V */
-	v = lxx_rd32(lxx_gt.gpio, GPIO_MODE(13));
-	lxx_wr32(lxx_gt.gpio, GPIO_MODE(13), v & ~(0xfu << 24));
+	(void)bb_set_mode(110u, 0u);
 	lxx_wr32(lxx_gt.gpio, GPIO_DIR(3), lxx_rd32(lxx_gt.gpio, GPIO_DIR(3)) | GPIO_IOVDD_BIT);
 	lxx_wr32(lxx_gt.gpio, GPIO_DO(3), lxx_rd32(lxx_gt.gpio, GPIO_DO(3)) | GPIO_IOVDD_BIT);
 	lxx_msleep(3u);
 
-	if (!pmic_read(GT_LDO3_EN, &en3) || !pmic_write(GT_LDO3_EN, en3 | 0x40u)) return false;
+	if (!pmic_read(&i2c5, GT_LDO3_EN, &en3) || !pmic_write(&i2c5, GT_LDO3_EN, en3 | 0x40u)) return false;
 	lxx_msleep(30u);
-	if (!pmic_read(GT_LDO2_EN, &en2) || !pmic_write(GT_LDO2_EN, en2 | 0x40u)) return false;
-	(void)pmic_read(GT_LDO3_EN, &en3);
-	(void)pmic_read(GT_LDO2_EN, &en2);
+	if (!pmic_read(&i2c5, GT_LDO2_EN, &en2) || !pmic_write(&i2c5, GT_LDO2_EN, en2 | 0x40u)) return false;
+	(void)pmic_read(&i2c5, GT_LDO3_EN, &en3);
+	(void)pmic_read(&i2c5, GT_LDO2_EN, &en2);
 	printf("LXX504 GT: rails on LDO3=%02x/%02x LDO2=%02x/%02x\n", en3, v3, en2, v2);
 	lxx_msleep(15u);
 	return true;
 }
 
-/* ---- MT6877 I2C0 hardware PIO controller ---- */
-
-static void
-lxx_i2c_reset(void)
-{
-	lxx_wr32(lxx_gt.i2c, I2C_SOFTRESET, 1u);
-	delay(20);
-	lxx_wr32(lxx_gt.i2c, I2C_INTR_MASK, 0u);
-	lxx_wr32(lxx_gt.i2c, I2C_INTR_STAT, 0xffffu);
-	lxx_wr32(lxx_gt.i2c, I2C_FIFO_ADDR_CLR, 1u);
-	lxx_wr32(lxx_gt.i2c, I2C_DCM_EN, 0u);
-	/* Open-drain + safe ~100 kHz clock divider (MT6877 source ~124.8 MHz) */
-	lxx_wr32(lxx_gt.i2c, I2C_EXT_CONF, 0x8001u);
-	lxx_wr32(lxx_gt.i2c, I2C_IO_CONFIG, 0x0003u); /* open-drain */
-	lxx_wr32(lxx_gt.i2c, I2C_CLOCK_DIV, 0x0f0fu); /* ~100 kHz safe */
-	lxx_wr32(lxx_gt.i2c, I2C_TIMING, 0x0020u);
-	lxx_wr32(lxx_gt.i2c, I2C_LTIMING, 0x0020u);
-}
-
-static int
-lxx_i2c_wait_comp(uint32_t timeout_us)
-{
-	uint32_t i;
-
-	for (i = 0; i < timeout_us; i += 10u) {
-		uint32_t st = lxx_rd32(lxx_gt.i2c, I2C_INTR_STAT);
-		if (st & I2C_INTR_ERR) {
-			lxx_wr32(lxx_gt.i2c, I2C_INTR_STAT, st);
-			return (int)st;
-		}
-		if (st & I2C_INTR_COMP) {
-			lxx_wr32(lxx_gt.i2c, I2C_INTR_STAT, st);
-			return 0;
-		}
-		delay(10);
-	}
-	lxx_i2c_reset();
-	return -2;
-}
+/* ---- Goodix GT9916 register ops over bit-bang I2C ---- */
 
 static int
 lxx_gt_write(uint32_t reg, const uint8_t *data, uint32_t len)
 {
+	const struct lxx_bb_bus *b = &lxx_gt.tp_bus;
 	uint32_t i;
 
-	if (len > 4u) return -1;
-	lxx_wr32(lxx_gt.i2c, I2C_FIFO_ADDR_CLR, 1u);
-	lxx_wr32(lxx_gt.i2c, I2C_INTR_STAT, 0xffffu);
-	lxx_wr32(lxx_gt.i2c, lxx_gt.sa_off, ((uint32_t)lxx_gt.addr << 1) | 0u);
-	lxx_wr32(lxx_gt.i2c, I2C_CONTROL, I2C_CTRL_ACKERR_DET_EN | I2C_CTRL_CLK_EXT_EN);
-	lxx_wr32(lxx_gt.i2c, I2C_TRANSFER_LEN, 4u + len);
-	lxx_wr32(lxx_gt.i2c, I2C_TRANSAC_LEN, 1u);
-
-	lxx_wr32(lxx_gt.i2c, I2C_DATA_PORT, (reg >> 24) & 0xffu);
-	lxx_wr32(lxx_gt.i2c, I2C_DATA_PORT, (reg >> 16) & 0xffu);
-	lxx_wr32(lxx_gt.i2c, I2C_DATA_PORT, (reg >> 8) & 0xffu);
-	lxx_wr32(lxx_gt.i2c, I2C_DATA_PORT, reg & 0xffu);
-	for (i = 0; i < len; i++) {
-		lxx_wr32(lxx_gt.i2c, I2C_DATA_PORT, data[i]);
+	bb_start(b);
+	if (!bb_write_byte(b, (uint8_t)(lxx_gt.addr << 1)) ||
+	    !bb_write_byte(b, (uint8_t)((reg >> 24) & 0xffu)) ||
+	    !bb_write_byte(b, (uint8_t)((reg >> 16) & 0xffu)) ||
+	    !bb_write_byte(b, (uint8_t)((reg >> 8) & 0xffu)) ||
+	    !bb_write_byte(b, (uint8_t)(reg & 0xffu))) {
+		bb_stop(b);
+		return -1;
 	}
-	lxx_wr32(lxx_gt.i2c, I2C_START, 1u);
-	return lxx_i2c_wait_comp(20000u);
-}
-
-static int
-lxx_gt_read_chunk(uint32_t reg, uint8_t *out, uint32_t len)
-{
-	uint32_t i;
-	int rc;
-
-	if (len == 0u || len > LXX_GT_FIFO_CHUNK) return -1;
-	lxx_wr32(lxx_gt.i2c, I2C_FIFO_ADDR_CLR, 1u);
-	lxx_wr32(lxx_gt.i2c, I2C_INTR_STAT, 0xffffu);
-	lxx_wr32(lxx_gt.i2c, lxx_gt.sa_off, ((uint32_t)lxx_gt.addr << 1) | 0u);
-	lxx_wr32(lxx_gt.i2c, I2C_CONTROL,
-	    I2C_CTRL_RS_STOP | I2C_CTRL_DIR_CHANGE |
-	    I2C_CTRL_ACKERR_DET_EN | I2C_CTRL_CLK_EXT_EN);
-	lxx_wr32(lxx_gt.i2c, I2C_TRANSFER_LEN, 4u);
-	lxx_wr32(lxx_gt.i2c, I2C_TRANSFER_LEN_AUX, len);
-	lxx_wr32(lxx_gt.i2c, I2C_TRANSAC_LEN, 2u);
-
-	lxx_wr32(lxx_gt.i2c, I2C_DATA_PORT, (reg >> 24) & 0xffu);
-	lxx_wr32(lxx_gt.i2c, I2C_DATA_PORT, (reg >> 16) & 0xffu);
-	lxx_wr32(lxx_gt.i2c, I2C_DATA_PORT, (reg >> 8) & 0xffu);
-	lxx_wr32(lxx_gt.i2c, I2C_DATA_PORT, reg & 0xffu);
-	lxx_wr32(lxx_gt.i2c, I2C_START, 1u);
-
-	rc = lxx_i2c_wait_comp(20000u);
-	if (rc) return rc;
 	for (i = 0; i < len; i++) {
-		out[i] = (uint8_t)(lxx_rd32(lxx_gt.i2c, I2C_DATA_PORT) & 0xffu);
+		if (!bb_write_byte(b, data[i])) {
+			bb_stop(b);
+			return -2;
+		}
 	}
+	bb_stop(b);
 	return 0;
 }
 
 static int
 lxx_gt_read(uint32_t reg, uint8_t *out, uint32_t len)
 {
-	uint32_t off = 0u;
+	const struct lxx_bb_bus *b = &lxx_gt.tp_bus;
+	uint32_t i;
 
-	while (off < len) {
-		uint32_t n = len - off;
-		if (n > LXX_GT_FIFO_CHUNK) n = LXX_GT_FIFO_CHUNK;
-		if (lxx_gt_read_chunk(reg + off, out + off, n)) return -1;
-		off += n;
+	bb_start(b);
+	if (!bb_write_byte(b, (uint8_t)(lxx_gt.addr << 1)) ||
+	    !bb_write_byte(b, (uint8_t)((reg >> 24) & 0xffu)) ||
+	    !bb_write_byte(b, (uint8_t)((reg >> 16) & 0xffu)) ||
+	    !bb_write_byte(b, (uint8_t)((reg >> 8) & 0xffu)) ||
+	    !bb_write_byte(b, (uint8_t)(reg & 0xffu))) {
+		bb_stop(b);
+		return -1;
 	}
+	bb_start(b);
+	if (!bb_write_byte(b, (uint8_t)((lxx_gt.addr << 1) | 1u))) {
+		bb_stop(b);
+		return -2;
+	}
+	for (i = 0; i < len; i++) {
+		out[i] = bb_read_byte(b, (i + 1u) < len);
+	}
+	bb_stop(b);
 	return 0;
 }
 
 static void
 lxx_gt_reset_pin(void)
 {
-	uint32_t m;
-
 	if (!lxx_gt.gpio) return;
 	/* Goodix BerlinD address strap: drive INT (GPIO14) LOW during RST rising edge -> 0x5d */
-	m = lxx_rd32(lxx_gt.gpio, GPIO_MODE(1));
-	lxx_wr32(lxx_gt.gpio, GPIO_MODE(1), m & ~(0xffu << 24));
-	lxx_wr32(lxx_gt.gpio, GPIO_DIR(0), lxx_rd32(lxx_gt.gpio, GPIO_DIR(0)) | (1u << 14) | GPIO_RESET_BIT);
-	lxx_wr32(lxx_gt.gpio, GPIO_DO(0), lxx_rd32(lxx_gt.gpio, GPIO_DO(0)) & ~((1u << 14) | GPIO_RESET_BIT));
+	(void)bb_set_mode(14u, 0u);
+	(void)bb_set_mode(15u, 0u);
+	lxx_wr32(lxx_gt.gpio, GPIO_DIR(0), lxx_rd32(lxx_gt.gpio, GPIO_DIR(0)) | GPIO_INT_BIT | GPIO_RESET_BIT);
+	lxx_wr32(lxx_gt.gpio, GPIO_DO(0), lxx_rd32(lxx_gt.gpio, GPIO_DO(0)) & ~(GPIO_INT_BIT | GPIO_RESET_BIT));
 	lxx_msleep(12u);
 	lxx_wr32(lxx_gt.gpio, GPIO_DO(0), lxx_rd32(lxx_gt.gpio, GPIO_DO(0)) | GPIO_RESET_BIT);
 	lxx_msleep(55u);
 	/* Release INT (GPIO14) back to input */
-	lxx_wr32(lxx_gt.gpio, GPIO_DIR(0), lxx_rd32(lxx_gt.gpio, GPIO_DIR(0)) & ~(1u << 14));
+	lxx_wr32(lxx_gt.gpio, GPIO_DIR(0), lxx_rd32(lxx_gt.gpio, GPIO_DIR(0)) & ~GPIO_INT_BIT);
 	lxx_msleep(50u);
+	printf("LXX504 GT: pins int=%u rst=%u iovdd=%u\n",
+	    (lxx_rd32(lxx_gt.gpio, GPIO_DI(0)) & GPIO_INT_BIT) ? 1u : 0u,
+	    (lxx_rd32(lxx_gt.gpio, GPIO_DI(0)) & GPIO_RESET_BIT) ? 1u : 0u,
+	    (lxx_rd32(lxx_gt.gpio, GPIO_DI(3)) & GPIO_IOVDD_BIT) ? 1u : 0u);
 }
 
 static int
 lxx_gt_dev_confirm(void)
 {
-	uint8_t aa[4] = { 0xaa, 0xaa, 0xaa, 0xaa };
+	static const uint8_t aa[8] = { 0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa };
 	uint8_t rx[8];
 	int i, tries, rc = -1;
 
 	for (tries = 0; tries < 3; tries++) {
-		rc = lxx_gt_write(LXX_REG_CONFIRM, aa, 4u);
-		if (rc == 0) rc = lxx_gt_write(LXX_REG_CONFIRM + 4u, aa, 4u);
+		rc = lxx_gt_write(LXX_REG_CONFIRM, aa, 8u);
 		if (rc == 0) rc = lxx_gt_read(LXX_REG_CONFIRM, rx, 8u);
 		if (rc == 0) {
 			bool ok = true;
@@ -622,66 +582,95 @@ lxx_gt_poll_once(void)
 static void
 lxx_gt_thread(void *arg, wait_result_t wr)
 {
-	uint32_t bad = 0, cg_pre, cg_post;
-	int rc;
+	/* Candidate MT6877 I2C pad pairs from lxx504_dtbo_0.dts gpio_init_default
+	 * (mode=1 open-drain pull-up pairs adjacent to proven I2C5 GPIO132/133). */
+	static const uint32_t pairs[][2] = {
+		{ 134u, 135u },
+		{ 136u, 137u },
+		{ 143u, 144u },
+		{ 145u, 146u },
+		{ 180u, 181u },
+		{ 186u, 187u },
+	};
+	static const uint8_t addrs[] = { 0x5du, 0x14u };
+	uint32_t pi, bad = 0;
+	bool found = false;
 	(void)arg;
 	(void)wr;
 
-	/* 1. Ungate imp_iic_wrap clock gate for i2c0 (0x11e01e00 / 0x11e01e04) */
-	cg_pre = lxx_rd32(lxx_gt.i2c, LXX_IMP_CG_STA);
-	lxx_wr32(lxx_gt.i2c, LXX_IMP_CG_CLR, 1u);
-	delay(20);
-	cg_post = lxx_rd32(lxx_gt.i2c, LXX_IMP_CG_STA);
-	printf("LXX504 GT: cg pre=%08x post=%08x tim=%04x ltim=%04x div=%04x\n",
-	    cg_pre, cg_post,
-	    lxx_rd32(lxx_gt.i2c, I2C_TIMING),
-	    lxx_rd32(lxx_gt.i2c, I2C_LTIMING),
-	    lxx_rd32(lxx_gt.i2c, I2C_CLOCK_DIV));
-
-	/* 2. Power up MT6360 LDO3 (1.8V) & LDO2 (3.3V) via I2C5 CRC8 */
+	/* 1. Power up MT6360 LDO3 (1.8V) & LDO2 (3.3V) via proven I2C5 bit-bang */
 	(void)lxx_gt_power_on();
 
-	/* 3. Reset GT9916 with INT=LOW strap, detect addr on i2c0, and confirm */
-	lxx_gt.addr = LXX_GT_ADDR;
-	lxx_i2c_reset();
-	lxx_wr32(lxx_gt.i2c, I2C_SLAVE_ADDR_V3, ((uint32_t)LXX_GT_ADDR << 1) | 0u);
-	lxx_wr32(lxx_gt.i2c, I2C_SLAVE_ADDR_V2, ((uint32_t)LXX_GT_ADDR << 1) | 0u);
-	{
-		uint32_t sa94 = lxx_rd32(lxx_gt.i2c, I2C_SLAVE_ADDR_V3);
-		lxx_gt.sa_off = (sa94 == ((uint32_t)LXX_GT_ADDR << 1)) ? I2C_SLAVE_ADDR_V3 : I2C_SLAVE_ADDR_V2;
-	}
+	/* 2. Reset GT9916 with INT=LOW strap -> 0x5d */
 	lxx_gt_reset_pin();
-	/* Try safe ~100 kHz (0x0f0f), ~315 kHz (0x0505), and LK-style (0x1f1f) across 0x5d/0x14 */
-	{
-		static const uint32_t divs[] = { 0x0f0fu, 0x0505u, 0x1f1fu };
-		static const uint8_t addrs[] = { 0x5du, 0x14u };
-		int di, ai;
-		rc = -1;
-		for (di = 0; di < 3 && rc != 0; di++) {
-			lxx_wr32(lxx_gt.i2c, I2C_CLOCK_DIV, divs[di]);
-			for (ai = 0; ai < 2 && rc != 0; ai++) {
+
+	/* 3. Probe each candidate I2C pad pair with open-drain bit-bang */
+	for (pi = 0; pi < (sizeof(pairs) / sizeof(pairs[0])) && !found; pi++) {
+		uint32_t scl = pairs[pi][0], sda = pairs[pi][1];
+		uint32_t old_scl = bb_get_mode(scl), old_sda = bb_get_mode(sda);
+		struct lxx_bb_bus bus;
+		int ai;
+
+		bb_init_bus(&bus, scl, sda, 8);
+		(void)bb_set_mode(scl, 0u);
+		(void)bb_set_mode(sda, 0u);
+		bb_scl_rel(&bus);
+		bb_sda_rel(&bus);
+		delay(30);
+
+		bool hi = bb_scl_is_high(&bus) && bb_sda_is_high(&bus);
+		if (!hi) {
+			printf("LXX504 GT: pair %u/%u m=%u/%u idle=%u/%u\n",
+			    scl, sda, old_scl, old_sda,
+			    bb_scl_is_high(&bus) ? 1u : 0u,
+			    bb_sda_is_high(&bus) ? 1u : 0u);
+			(void)bb_set_mode(scl, old_scl);
+			(void)bb_set_mode(sda, old_sda);
+			continue;
+		}
+
+		for (ai = 0; ai < 2 && !found; ai++) {
+			if (bb_ping(&bus, addrs[ai])) {
+				lxx_gt.tp_bus = bus;
 				lxx_gt.addr = addrs[ai];
-				rc = lxx_gt_dev_confirm();
-				if (rc == 0) {
-					printf("LXX504 GT: confirm OK addr=0x%02x div=%04x\n",
-					    lxx_gt.addr, divs[di]);
+				if (lxx_gt_dev_confirm() == 0) {
+					printf("LXX504 GT: FOUND GT9916 pair %u/%u addr=0x%02x m=%u/%u\n",
+					    scl, sda, addrs[ai], old_scl, old_sda);
+					found = true;
+				} else {
+					printf("LXX504 GT: pair %u/%u ACK 0x%02x confirm fail\n",
+					    scl, sda, addrs[ai]);
 				}
 			}
 		}
+
+		if (!found) {
+			uint8_t a, first = 0, cnt = 0;
+			for (a = 0x08u; a <= 0x77u; a++) {
+				if (bb_ping(&bus, a)) {
+					if (!first) first = a;
+					cnt++;
+				}
+			}
+			printf("LXX504 GT: pair %u/%u m=%u/%u hi acks=%u first=0x%02x\n",
+			    scl, sda, old_scl, old_sda, cnt, first);
+			(void)bb_set_mode(scl, old_scl);
+			(void)bb_set_mode(sda, old_sda);
+		}
 	}
-	if (rc != 0) {
-		printf("LXX504 GT: confirm(0x5d/0x14) failed rc=%d st=%04x io=%04x aux=%04x div=%04x; exiting\n",
-		    rc, lxx_rd32(lxx_gt.i2c, I2C_INTR_STAT),
-		    lxx_rd32(lxx_gt.i2c, I2C_IO_CONFIG),
-		    lxx_rd32(lxx_gt.i2c, I2C_TRANSFER_LEN_AUX),
-		    lxx_rd32(lxx_gt.i2c, I2C_CLOCK_DIV));
+
+	if (!found) {
+		printf("LXX504 GT: no GT9916 found on candidate pairs; exiting\n");
 		return;
 	}
+
 	if (!lxx_gt_version_ok()) {
 		printf("LXX504 GT: BERLIN version check failed at 0x%02x; exiting\n", lxx_gt.addr);
 		return;
 	}
-	printf("LXX504 GT: GT9916 ready on i2c0 0x%02x (1080x2400, /8 scale)\n", lxx_gt.addr);
+	lxx_gt.tp_bus.dly = 4; /* ~80-100 kHz for responsive polling */
+	printf("LXX504 GT: GT9916 ready pair=%u/%u addr=0x%02x (1080x2400 /8)\n",
+	    lxx_gt.tp_bus.scl_pin, lxx_gt.tp_bus.sda_pin, lxx_gt.addr);
 
 	for (;;) {
 		int prc = lxx_gt_poll_once();
@@ -689,7 +678,6 @@ lxx_gt_thread(void *arg, wait_result_t wr)
 			bad++;
 			if (bad >= LXX_GT_BAD_LIMIT) {
 				lxx_gt_release_all();
-				lxx_i2c_reset();
 				bad = 0;
 			}
 		} else {
@@ -711,13 +699,12 @@ lxx504_goodix_i2c0_init(void)
 		printf("LXX504 GT: disabled (sweetgt=0)\n");
 		return;
 	}
-	lxx_gt.i2c = ml_io_map(LXX_I2C0_PA, 0x4000UL);
-	if (!lxx_gt.i2c) {
-		printf("LXX504 GT: ml_io_map(i2c0) failed\n");
+	gpio_page = ml_io_map(LXX_GPIO_PAGE_PA, 0x4000UL);
+	if (!gpio_page) {
+		printf("LXX504 GT: ml_io_map(gpio) failed\n");
 		return;
 	}
-	gpio_page = ml_io_map(LXX_GPIO_PAGE_PA, 0x4000UL);
-	lxx_gt.gpio = gpio_page ? (gpio_page + LXX_GPIO_OFF) : 0;
+	lxx_gt.gpio = gpio_page + LXX_GPIO_OFF;
 
 	if (kernel_thread_start(lxx_gt_thread, NULL, &th) != KERN_SUCCESS) {
 		printf("LXX504 GT: kernel_thread_start failed\n");
