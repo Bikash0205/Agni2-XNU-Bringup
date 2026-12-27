@@ -15,7 +15,9 @@
 #include <sys/param.h>
 #include <sys/systm.h>
 #include <kern/thread.h>
+#include <kern/sched_prim.h>
 #include <kern/clock.h>
+#include <machine/machine_routines.h>
 #include <pexpert/pexpert.h>
 #include <libkern/libkern.h>
 
@@ -429,6 +431,7 @@ lxx504_goodix_i2c0_init(void)
 {
 	int enabled = 1;
 	thread_t th;
+	vm_offset_t gpio_page;
 
 	if (PE_parse_boot_argn("sweetgt", &enabled, sizeof(enabled)) && !enabled) {
 		printf("LXX504 GT: disabled (sweetgt=0)\n");
@@ -439,7 +442,7 @@ lxx504_goodix_i2c0_init(void)
 		printf("LXX504 GT: ml_io_map(i2c0) failed\n");
 		return;
 	}
-	vm_offset_t gpio_page = ml_io_map(LXX_GPIO_PAGE_PA, 0x4000UL);
+	gpio_page = ml_io_map(LXX_GPIO_PAGE_PA, 0x4000UL);
 	lxx_gt.gpio = gpio_page ? (gpio_page + LXX_GPIO_OFF) : 0;
 
 	if (kernel_thread_start(lxx_gt_thread, NULL, &th) != KERN_SUCCESS) {
