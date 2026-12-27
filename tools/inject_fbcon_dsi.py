@@ -36,7 +36,7 @@ r1 = (
     "+\tfbcon_dsi_base[0x3000 / 4] = st | 1u;\n"
     "+\t__asm__ volatile(\"dsb sy\" ::: \"memory\");\n"
     "+\t/* Let DSI0 finish scanning out the frame so rm692e5 does not tear into static */\n"
-    "+\tfor (volatile uint32_t w = 0; w < 0x80000u; w++) {\n"
+    "+\tfor (volatile uint32_t w = 0; w < 0x200000u; w++) {\n"
     "+\t\t__asm__ volatile(\"\" ::: \"memory\");\n"
     "+\t}\n"
     "+}\n"

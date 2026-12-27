@@ -2,8 +2,8 @@
 """Wire shim/lxx504_goodix_i2c0.c into the darwin-xnu-build patchset.
 
 Leaves 0085..0177 completely untouched so zero earlier context hunks break:
-  1. Redirects SweetGoodixTouch::init() inside 0178-ruby-eint-child-oneshot.patch
-     to call lxx504_goodix_i2c0_init() instead of sweet_goodix_spi_init().
+  1. Redirects sweet_ufs_init() inside 0178-ruby-eint-child-oneshot.patch
+     to call lxx504_goodix_i2c0_init() directly (no RubyEINT dependency).
   2. Emits dxb/patches/0372-lxx504-goodix-i2c0.patch containing:
      - bsd/conf/files entry for bsd/dev/lxx504_goodix_i2c0.c
      - new file bsd/dev/lxx504_goodix_i2c0.c
@@ -18,14 +18,14 @@ p178 = patches_dir / "0178-ruby-eint-child-oneshot.patch"
 s = p178.read_text()
 orig_s = s
 
-a_decl = "+void sweet_goodix_spi_init(void);\n"
-r_decl = "+void lxx504_goodix_i2c0_init(void);\n"
-assert a_decl in s, f"extern decl anchor missing in {p178}"
+a_decl = "+extern void sweet_goodix_spi_kick(void);\n"
+r_decl = "+extern void lxx504_goodix_i2c0_init(void);\n"
+assert a_decl in s, f"sweet_ufs extern anchor missing in {p178}"
 s = s.replace(a_decl, r_decl, 1)
 
-a_call = "+\tsweet_goodix_spi_init();\n"
+a_call = "+\tsweet_goodix_spi_kick();\n"
 r_call = "+\tlxx504_goodix_i2c0_init();\n"
-assert a_call in s, f"init call anchor missing in {p178}"
+assert a_call in s, f"sweet_ufs call anchor missing in {p178}"
 s = s.replace(a_call, r_call, 1)
 
 assert s != orig_s
@@ -54,4 +54,4 @@ patch_text = (
     + body
 )
 out_patch.write_text(patch_text)
-print(f"OK: redirected {p178.name} -> lxx504_goodix_i2c0_init() and emitted {out_patch} ({len(lines)} lines)")
+print(f"OK: redirected sweet_ufs_init() -> lxx504_goodix_i2c0_init() in {p178.name} and emitted {out_patch} ({len(lines)} lines)")
