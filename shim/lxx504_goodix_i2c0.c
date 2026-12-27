@@ -99,6 +99,7 @@ struct lxx_gt_state {
 	vm_offset_t i2c;
 	vm_offset_t gpio;
 	uint32_t sa_off;
+	uint8_t addr;
 	uint32_t active;
 	int x[LXX_GT_MAX_FINGERS];
 	int y[LXX_GT_MAX_FINGERS];
@@ -375,21 +376,17 @@ lxx_gt_power_on(void)
 static void
 lxx_i2c_reset(void)
 {
-	uint32_t tim = lxx_rd32(lxx_gt.i2c, I2C_TIMING);
-	uint32_t ltim = lxx_rd32(lxx_gt.i2c, I2C_LTIMING);
-	uint32_t div = lxx_rd32(lxx_gt.i2c, I2C_CLOCK_DIV);
-
 	lxx_wr32(lxx_gt.i2c, I2C_SOFTRESET, 1u);
 	delay(20);
 	lxx_wr32(lxx_gt.i2c, I2C_INTR_MASK, 0u);
 	lxx_wr32(lxx_gt.i2c, I2C_INTR_STAT, 0xffffu);
 	lxx_wr32(lxx_gt.i2c, I2C_FIFO_ADDR_CLR, 1u);
 	lxx_wr32(lxx_gt.i2c, I2C_DCM_EN, 0u);
-	/* Restore/program timing + open-drain (SOFTRESET clears these!) */
+	/* Open-drain + standard divider (clock-div=<1> -> 0) + safe timing */
 	lxx_wr32(lxx_gt.i2c, I2C_IO_CONFIG, 0x0003u);
-	lxx_wr32(lxx_gt.i2c, I2C_CLOCK_DIV, div ? div : 0u);
-	lxx_wr32(lxx_gt.i2c, I2C_TIMING, tim ? tim : 0x1020u);
-	lxx_wr32(lxx_gt.i2c, I2C_LTIMING, ltim ? ltim : 0x1020u);
+	lxx_wr32(lxx_gt.i2c, I2C_CLOCK_DIV, 0u);
+	lxx_wr32(lxx_gt.i2c, I2C_TIMING, 0x1020u);
+	lxx_wr32(lxx_gt.i2c, I2C_LTIMING, 0x1020u);
 }
 
 static int
@@ -421,7 +418,7 @@ lxx_gt_write(uint32_t reg, const uint8_t *data, uint32_t len)
 	if (len > 4u) return -1;
 	lxx_wr32(lxx_gt.i2c, I2C_FIFO_ADDR_CLR, 1u);
 	lxx_wr32(lxx_gt.i2c, I2C_INTR_STAT, 0xffffu);
-	lxx_wr32(lxx_gt.i2c, lxx_gt.sa_off, (LXX_GT_ADDR << 1) | 0u);
+	lxx_wr32(lxx_gt.i2c, lxx_gt.sa_off, ((uint32_t)lxx_gt.addr << 1) | 0u);
 	lxx_wr32(lxx_gt.i2c, I2C_CONTROL, I2C_CTRL_ACKERR_DET_EN | I2C_CTRL_CLK_EXT_EN);
 	lxx_wr32(lxx_gt.i2c, I2C_TRANSFER_LEN, 4u + len);
 	lxx_wr32(lxx_gt.i2c, I2C_TRANSAC_LEN, 1u);
@@ -446,7 +443,7 @@ lxx_gt_read_chunk(uint32_t reg, uint8_t *out, uint32_t len)
 	if (len == 0u || len > LXX_GT_FIFO_CHUNK) return -1;
 	lxx_wr32(lxx_gt.i2c, I2C_FIFO_ADDR_CLR, 1u);
 	lxx_wr32(lxx_gt.i2c, I2C_INTR_STAT, 0xffffu);
-	lxx_wr32(lxx_gt.i2c, lxx_gt.sa_off, (LXX_GT_ADDR << 1) | 0u);
+	lxx_wr32(lxx_gt.i2c, lxx_gt.sa_off, ((uint32_t)lxx_gt.addr << 1) | 0u);
 	lxx_wr32(lxx_gt.i2c, I2C_CONTROL,
 	    I2C_CTRL_RS_STOP | I2C_CTRL_DIR_CHANGE |
 	    I2C_CTRL_ACKERR_DET_EN | I2C_CTRL_CLK_EXT_EN);
@@ -488,13 +485,32 @@ lxx_gt_reset_pin(void)
 	uint32_t m;
 
 	if (!lxx_gt.gpio) return;
+	/* Goodix BerlinD address strap: drive INT (GPIO14) LOW during RST rising edge -> 0x5d */
 	m = lxx_rd32(lxx_gt.gpio, GPIO_MODE(1));
-	lxx_wr32(lxx_gt.gpio, GPIO_MODE(1), m & ~(0xfu << 28));
-	lxx_wr32(lxx_gt.gpio, GPIO_DIR(0), lxx_rd32(lxx_gt.gpio, GPIO_DIR(0)) | GPIO_RESET_BIT);
-	lxx_wr32(lxx_gt.gpio, GPIO_DO(0), lxx_rd32(lxx_gt.gpio, GPIO_DO(0)) & ~GPIO_RESET_BIT);
-	lxx_msleep(10u);
+	lxx_wr32(lxx_gt.gpio, GPIO_MODE(1), m & ~(0xffu << 24));
+	lxx_wr32(lxx_gt.gpio, GPIO_DIR(0), lxx_rd32(lxx_gt.gpio, GPIO_DIR(0)) | (1u << 14) | GPIO_RESET_BIT);
+	lxx_wr32(lxx_gt.gpio, GPIO_DO(0), lxx_rd32(lxx_gt.gpio, GPIO_DO(0)) & ~((1u << 14) | GPIO_RESET_BIT));
+	lxx_msleep(12u);
 	lxx_wr32(lxx_gt.gpio, GPIO_DO(0), lxx_rd32(lxx_gt.gpio, GPIO_DO(0)) | GPIO_RESET_BIT);
-	lxx_msleep(100u);
+	lxx_msleep(55u);
+	/* Release INT (GPIO14) back to input */
+	lxx_wr32(lxx_gt.gpio, GPIO_DIR(0), lxx_rd32(lxx_gt.gpio, GPIO_DIR(0)) & ~(1u << 14));
+	lxx_msleep(50u);
+}
+
+static int
+lxx_gt_probe_addr(uint8_t addr)
+{
+	uint8_t b = 0;
+	lxx_wr32(lxx_gt.i2c, I2C_FIFO_ADDR_CLR, 1u);
+	lxx_wr32(lxx_gt.i2c, I2C_INTR_STAT, 0xffffu);
+	lxx_wr32(lxx_gt.i2c, lxx_gt.sa_off, ((uint32_t)addr << 1) | 0u);
+	lxx_wr32(lxx_gt.i2c, I2C_CONTROL, I2C_CTRL_ACKERR_DET_EN | I2C_CTRL_CLK_EXT_EN);
+	lxx_wr32(lxx_gt.i2c, I2C_TRANSFER_LEN, 1u);
+	lxx_wr32(lxx_gt.i2c, I2C_TRANSAC_LEN, 1u);
+	lxx_wr32(lxx_gt.i2c, I2C_DATA_PORT, b);
+	lxx_wr32(lxx_gt.i2c, I2C_START, 1u);
+	return lxx_i2c_wait_comp(5000u);
 }
 
 static int
@@ -637,31 +653,40 @@ lxx_gt_thread(void *arg, wait_result_t wr)
 	/* 2. Power up MT6360 LDO3 (1.8V) & LDO2 (3.3V) via I2C5 CRC8 */
 	(void)lxx_gt_power_on();
 
-	/* 3. Reset GT9916, auto-detect v2 (0x04) vs v3 (0x94) SLAVE_ADDR, and probe */
+	/* 3. Reset GT9916 with INT=LOW strap, detect addr on i2c0, and confirm */
+	lxx_gt.addr = LXX_GT_ADDR;
 	lxx_i2c_reset();
-	lxx_wr32(lxx_gt.i2c, I2C_SLAVE_ADDR_V3, (LXX_GT_ADDR << 1) | 0u);
-	lxx_wr32(lxx_gt.i2c, I2C_SLAVE_ADDR_V2, (LXX_GT_ADDR << 1) | 0u);
+	lxx_wr32(lxx_gt.i2c, I2C_SLAVE_ADDR_V3, ((uint32_t)LXX_GT_ADDR << 1) | 0u);
+	lxx_wr32(lxx_gt.i2c, I2C_SLAVE_ADDR_V2, ((uint32_t)LXX_GT_ADDR << 1) | 0u);
 	{
-		uint32_t sa04 = lxx_rd32(lxx_gt.i2c, I2C_SLAVE_ADDR_V2);
 		uint32_t sa94 = lxx_rd32(lxx_gt.i2c, I2C_SLAVE_ADDR_V3);
-		lxx_gt.sa_off = (sa94 == (LXX_GT_ADDR << 1)) ? I2C_SLAVE_ADDR_V3 : I2C_SLAVE_ADDR_V2;
-		printf("LXX504 GT: sa04=%02x sa94=%02x -> using %02x\n", sa04, sa94, lxx_gt.sa_off);
+		lxx_gt.sa_off = (sa94 == ((uint32_t)LXX_GT_ADDR << 1)) ? I2C_SLAVE_ADDR_V3 : I2C_SLAVE_ADDR_V2;
 	}
 	lxx_gt_reset_pin();
+	{
+		uint8_t a, found = 0;
+		for (a = 0x08u; a < 0x78u; a++) {
+			if (lxx_gt_probe_addr(a) == 0) {
+				printf("LXX504 GT: i2c0 ACK at 0x%02x\n", a);
+				if (!found || a == 0x5du || a == 0x14u) found = a;
+			}
+		}
+		if (found) lxx_gt.addr = found;
+		else printf("LXX504 GT: i2c0 scan found 0 ACKs\n");
+	}
 	rc = lxx_gt_dev_confirm();
 	if (rc != 0) {
-		printf("LXX504 GT: confirm failed rc=%d st=%04x fifo=%04x tim=%04x io=%04x; exiting\n",
-		    rc, lxx_rd32(lxx_gt.i2c, I2C_INTR_STAT),
+		printf("LXX504 GT: confirm(0x%02x) failed rc=%d st=%04x fifo=%04x tim=%04x; exiting\n",
+		    lxx_gt.addr, rc, lxx_rd32(lxx_gt.i2c, I2C_INTR_STAT),
 		    lxx_rd32(lxx_gt.i2c, I2C_FIFO_STAT),
-		    lxx_rd32(lxx_gt.i2c, I2C_TIMING),
-		    lxx_rd32(lxx_gt.i2c, I2C_IO_CONFIG));
+		    lxx_rd32(lxx_gt.i2c, I2C_TIMING));
 		return;
 	}
 	if (!lxx_gt_version_ok()) {
-		printf("LXX504 GT: BERLIN version check failed; exiting\n");
+		printf("LXX504 GT: BERLIN version check failed at 0x%02x; exiting\n", lxx_gt.addr);
 		return;
 	}
-	printf("LXX504 GT: GT9916 ready on i2c0 0x5d (1080x2400, /8 scale)\n");
+	printf("LXX504 GT: GT9916 ready on i2c0 0x%02x (1080x2400, /8 scale)\n", lxx_gt.addr);
 
 	for (;;) {
 		int prc = lxx_gt_poll_once();
