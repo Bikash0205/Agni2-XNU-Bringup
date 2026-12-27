@@ -40,25 +40,27 @@ extern void delay(int usec);
 #define LXX_REG_VERSION         0x10014u
 #define LXX_REG_TOUCH           0x10308u
 
-/* MediaTek mt_i2c_regs_v2 / v3 offsets (mt6877-i2c) */
+/* MediaTek mt_i2c_regs_v3 offsets (exact Linux i2c-mt65xx.c table) */
 #define I2C_DATA_PORT           0x00u
 #define I2C_SLAVE_ADDR_V2       0x04u
-#define I2C_SLAVE_ADDR_V3       0x94u
 #define I2C_INTR_MASK           0x08u
 #define I2C_INTR_STAT           0x0cu
 #define I2C_CONTROL             0x10u
 #define I2C_TRANSFER_LEN        0x14u
 #define I2C_TRANSAC_LEN         0x18u
+#define I2C_DELAY_LEN           0x1cu
 #define I2C_TIMING              0x20u
 #define I2C_START               0x24u
-#define I2C_IO_CONFIG           0x28u
-#define I2C_FIFO_STAT           0x30u
+#define I2C_EXT_CONF            0x28u
+#define I2C_LTIMING             0x2cu
+#define I2C_HS                  0x30u
+#define I2C_IO_CONFIG           0x34u
 #define I2C_FIFO_ADDR_CLR       0x38u
+#define I2C_TRANSFER_LEN_AUX    0x44u
+#define I2C_CLOCK_DIV           0x48u
 #define I2C_SOFTRESET           0x50u
 #define I2C_DCM_EN              0x54u
-#define I2C_LTIMING             0x60u
-#define I2C_TRANSFER_LEN_AUX    0x6cu
-#define I2C_CLOCK_DIV           0x70u
+#define I2C_SLAVE_ADDR_V3       0x94u
 
 #define I2C_INTR_COMP           (1u << 0)
 #define I2C_INTR_ACKERR         (1u << 1)
@@ -382,9 +384,9 @@ lxx_i2c_reset(void)
 	lxx_wr32(lxx_gt.i2c, I2C_INTR_STAT, 0xffffu);
 	lxx_wr32(lxx_gt.i2c, I2C_FIFO_ADDR_CLR, 1u);
 	lxx_wr32(lxx_gt.i2c, I2C_DCM_EN, 0u);
-	/* Open-drain + standard divider (clock-div=<1> -> 0) + safe timing */
-	lxx_wr32(lxx_gt.i2c, I2C_IO_CONFIG, 0x0003u);
-	lxx_wr32(lxx_gt.i2c, I2C_CLOCK_DIV, 0u);
+	lxx_wr32(lxx_gt.i2c, I2C_EXT_CONF, 0x8001u);
+	lxx_wr32(lxx_gt.i2c, I2C_IO_CONFIG, 0x0003u); /* open-drain */
+	lxx_wr32(lxx_gt.i2c, I2C_CLOCK_DIV, 0u);      /* clock-div=<1> */
 	lxx_wr32(lxx_gt.i2c, I2C_TIMING, 0x1020u);
 	lxx_wr32(lxx_gt.i2c, I2C_LTIMING, 0x1020u);
 }
@@ -496,21 +498,6 @@ lxx_gt_reset_pin(void)
 	/* Release INT (GPIO14) back to input */
 	lxx_wr32(lxx_gt.gpio, GPIO_DIR(0), lxx_rd32(lxx_gt.gpio, GPIO_DIR(0)) & ~(1u << 14));
 	lxx_msleep(50u);
-}
-
-static int
-lxx_gt_probe_addr(uint8_t addr)
-{
-	uint8_t b = 0;
-	lxx_wr32(lxx_gt.i2c, I2C_FIFO_ADDR_CLR, 1u);
-	lxx_wr32(lxx_gt.i2c, I2C_INTR_STAT, 0xffffu);
-	lxx_wr32(lxx_gt.i2c, lxx_gt.sa_off, ((uint32_t)addr << 1) | 0u);
-	lxx_wr32(lxx_gt.i2c, I2C_CONTROL, I2C_CTRL_ACKERR_DET_EN | I2C_CTRL_CLK_EXT_EN);
-	lxx_wr32(lxx_gt.i2c, I2C_TRANSFER_LEN, 1u);
-	lxx_wr32(lxx_gt.i2c, I2C_TRANSAC_LEN, 1u);
-	lxx_wr32(lxx_gt.i2c, I2C_DATA_PORT, b);
-	lxx_wr32(lxx_gt.i2c, I2C_START, 1u);
-	return lxx_i2c_wait_comp(5000u);
 }
 
 static int
@@ -663,23 +650,18 @@ lxx_gt_thread(void *arg, wait_result_t wr)
 		lxx_gt.sa_off = (sa94 == ((uint32_t)LXX_GT_ADDR << 1)) ? I2C_SLAVE_ADDR_V3 : I2C_SLAVE_ADDR_V2;
 	}
 	lxx_gt_reset_pin();
-	{
-		uint8_t a, found = 0;
-		for (a = 0x08u; a < 0x78u; a++) {
-			if (lxx_gt_probe_addr(a) == 0) {
-				printf("LXX504 GT: i2c0 ACK at 0x%02x\n", a);
-				if (!found || a == 0x5du || a == 0x14u) found = a;
-			}
-		}
-		if (found) lxx_gt.addr = found;
-		else printf("LXX504 GT: i2c0 scan found 0 ACKs\n");
-	}
+	/* Try 0x5d first (INT=LOW strap), fallback to 0x14 */
 	rc = lxx_gt_dev_confirm();
 	if (rc != 0) {
-		printf("LXX504 GT: confirm(0x%02x) failed rc=%d st=%04x fifo=%04x tim=%04x; exiting\n",
-		    lxx_gt.addr, rc, lxx_rd32(lxx_gt.i2c, I2C_INTR_STAT),
-		    lxx_rd32(lxx_gt.i2c, I2C_FIFO_STAT),
-		    lxx_rd32(lxx_gt.i2c, I2C_TIMING));
+		lxx_gt.addr = 0x14u;
+		rc = lxx_gt_dev_confirm();
+	}
+	if (rc != 0) {
+		printf("LXX504 GT: confirm(0x5d/0x14) failed rc=%d st=%04x io=%04x aux=%04x div=%04x; exiting\n",
+		    rc, lxx_rd32(lxx_gt.i2c, I2C_INTR_STAT),
+		    lxx_rd32(lxx_gt.i2c, I2C_IO_CONFIG),
+		    lxx_rd32(lxx_gt.i2c, I2C_TRANSFER_LEN_AUX),
+		    lxx_rd32(lxx_gt.i2c, I2C_CLOCK_DIV));
 		return;
 	}
 	if (!lxx_gt_version_ok()) {
