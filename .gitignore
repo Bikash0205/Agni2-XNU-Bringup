@@ -16,3 +16,6 @@ out/
 *.tar.gz
 *.tgz
 *.zip
+
+.git-credentials
+*.token
