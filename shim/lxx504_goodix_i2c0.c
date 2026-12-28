@@ -602,15 +602,14 @@ lxx_gt_poll_once(void)
 static bool
 probe_all_pairs_after_rst(void)
 {
-	/* Full MT6877 I2C pad sweep after RST pulse (when INT dropped 1->0):
-	 * Check every mode=1/2 pair in 126..191 for ANY ACK in 0x08..0x77,
-	 * and immediately confirm+attach if 0x5d or 0x14 responds. */
+	/* Test 118: Test 117 eliminated 126..191 (except 175/176, 176/177).
+	 * Now sweep EVERY remaining mode=1 pull=1/1/1 pair in gpio_init_default
+	 * (plus 136/137, 143/144, 145/146, 180/181) using BOTH write and read pings. */
 	static const uint32_t pairs[][2] = {
-		{ 126u, 127u }, { 128u, 129u }, { 130u, 131u },
-		{ 134u, 135u }, { 136u, 137u },
-		{ 143u, 144u }, { 145u, 146u },
-		{ 178u, 179u }, { 180u, 181u },
-		{ 186u, 187u }, { 188u, 189u }, { 190u, 191u },
+		{ 175u, 176u }, { 176u, 177u },
+		{ 28u, 29u }, { 30u, 31u }, { 32u, 33u },
+		{ 36u, 37u }, { 64u, 65u },
+		{ 136u, 137u }, { 143u, 144u }, { 145u, 146u }, { 180u, 181u },
 	};
 	static const uint8_t addrs[] = { 0x5du, 0x14u };
 	uint32_t pi;
@@ -636,16 +635,23 @@ probe_all_pairs_after_rst(void)
 			continue;
 		}
 		for (ai = 0; ai < 2; ai++) {
-			if (bb_ping(&bus, addrs[ai])) {
+			bool ack_w = bb_ping(&bus, addrs[ai]);
+			bool ack_r = false;
+			if (!ack_w) {
+				bb_start(&bus);
+				ack_r = bb_write_byte(&bus, (uint8_t)((addrs[ai] << 1) | 1u));
+				bb_stop(&bus);
+			}
+			if (ack_w || ack_r) {
 				lxx_gt.tp_bus = bus;
 				lxx_gt.addr = addrs[ai];
 				if (lxx_gt_dev_confirm() == 0) {
-					printf("LXX504 GT: FOUND[all] %u/%u addr=0x%02x\n",
-					    scl, sda, addrs[ai]);
+					printf("LXX504 GT: FOUND %u/%u addr=0x%02x (w=%d r=%d)\n",
+					    scl, sda, addrs[ai], ack_w, ack_r);
 					return true;
 				}
-				printf("LXX504 GT: ACK[all] %u/%u 0x%02x confirm fail\n",
-				    scl, sda, addrs[ai]);
+				printf("LXX504 GT: ACK %u/%u 0x%02x (w=%d r=%d) confirm fail\n",
+				    scl, sda, addrs[ai], ack_w, ack_r);
 			}
 		}
 		for (a = 0x08u; a <= 0x77u; a++) {
